@@ -20,8 +20,11 @@ make test
 each prepared PNG, checking that both decoders agree on the result.
 It also encodes a Commons photo with each token partition count and checks
 that partitioning preserves pixels, parallel and serial writers match,
-and malformed sizes are rejected. The opt-in trellis and shortlist-reuse
-modes are each checked for determinism and pixel parity with `dwebp`.
+and malformed sizes are rejected. The auto scheduler is checked on small
+and large photos, and the opt-in trellis and shortlist-reuse modes are
+checked for determinism and pixel parity with `dwebp`. A generated
+four-macroblock image catches I16 prediction drift and checks that stored,
+fixed-Huffman, and dynamic-Huffman PNGs encode identically.
 Set `LIBWEBP_BIN_DIR=/path/to/libwebp/examples` if `dwebp` is not on `PATH`.
 Tests do not download data or fall back to synthetic images if the
 [Commons corpus](../images/README.md) is missing.

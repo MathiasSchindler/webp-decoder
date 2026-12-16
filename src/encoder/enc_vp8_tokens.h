@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "enc_loopfilter.h"
+#include "enc_profile.h"
 #include "enc_segmentation.h"
 
 #ifdef __cplusplus
@@ -15,6 +16,12 @@ typedef enum {
     ENC_VP8_TOKEN_PROBS_ADAPTIVE = 1,
     ENC_VP8_TOKEN_PROBS_ADAPTIVE2 = 2,
 } EncVp8TokenProbsMode;
+
+typedef enum {
+	ENC_TOKEN_SERIAL,
+	ENC_TOKEN_PARALLEL,
+	ENC_TOKEN_AUTO,
+} EncTokenSchedule;
 
 // Build a VP8 keyframe payload (not RIFF/WebP wrapper) for arbitrary dimensions,
 // with all macroblocks using DC_PRED (Y and UV), and coefficient tokens encoded
@@ -167,9 +174,10 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
                                                  EncVp8TokenProbsMode probs_mode,
                                                  const EncVp8Segmentation* segmentation,
                                                  unsigned token_partitions,
-                                                 int parallel_tokens,
+                                                 EncTokenSchedule schedule,
                                                  const int16_t* coeffs,
                                                  size_t coeffs_count,
+                                                 EncProfile* profile,
                                                  uint8_t** out_payload,
                                                  size_t* out_size);
 
@@ -244,10 +252,10 @@ uint32_t enc_vp8_estimate_keyframe_uv_mode_bits_q8(int uv_mode);
 uint32_t enc_vp8_estimate_keyframe_bmode_bits_q8(int above_bmode, int left_bmode, int bmode);
 uint8_t enc_vp8_keyframe_bmode_from_ymode(uint8_t ymode);
 
-// Keep DC fixed; choose luma B_PRED AC levels using the VP8 coefficient tree.
-void enc_vp8_trellis_bpred_ac(int16_t block[16], const int16_t original[16], int ac_step,
-                             uint8_t left_has, uint8_t above_has, uint32_t lambda,
-                             const uint8_t coeff_probs_override[4][8][3][11]);
+// Keep DC fixed; first_coeff is 1 for I16 luma and 0 for chroma or B_PRED.
+void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_step,
+                        int plane_idx, int first_coeff, uint8_t left_has, uint8_t above_has,
+                        uint32_t lambda, const uint8_t coeff_probs_override[4][8][3][11]);
 
 // Dry-run coefficient token bitcount using the actual VP8 bool encoder.
 //

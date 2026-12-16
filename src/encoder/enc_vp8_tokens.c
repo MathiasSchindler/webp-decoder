@@ -364,26 +364,48 @@ static uint64_t trellis_error(int16_t original, int level, int step) {
 	return (uint64_t)(error * error) * 512u;
 }
 
-void enc_vp8_trellis_bpred_ac(int16_t block[16], const int16_t original[16], int ac_step,
-                             uint8_t left_has, uint8_t above_has, uint32_t lambda,
-                             const uint8_t coeff_probs_override[4][8][3][11]) {
+void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_step,
+                        int plane_idx, int first_coeff, uint8_t left_has, uint8_t above_has,
+                        uint32_t lambda, const uint8_t coeff_probs_override[4][8][3][11]) {
 	const uint8_t (*plane)[3][num_dct_tokens - 1] =
-		coeff_probs_override ? coeff_probs_override[3] : default_coeff_probs[3];
+		coeff_probs_override ? coeff_probs_override[plane_idx] : default_coeff_probs[plane_idx];
 	uint64_t cost[17][3] = {{0}};
 	uint64_t zero_tail = 0;
 	int16_t choice[16][3];
 	uint8_t end[16][3];
 
-	for (int pos = 15; pos >= 0; pos--) {
+	for (int pos = 15; pos >= first_coeff; pos--) {
 		const int i = zigzag[pos];
 		const int base = block[i];
 		if (base < -2114 || base > 2114) return;
 		const int sign = original[i] < 0 ? -1 : 1;
-		const int levels[4] = {base, 0, base == 0 ? sign : base - sign, base == 0 ? sign : base + sign};
+		const int levels[4] = {base, 0, base - sign, base + sign};
+		struct {
+			int level;
+			dct_token token;
+			uint64_t cost;
+		} candidates[4];
+		int count = 0;
 		zero_tail += pos ? trellis_error(original[i], 0, ac_step) : 0;
+		for (int j = 0; j < (pos == 0 ? 1 : 4); j++) {
+			if ((j == 1 && base == 0) || (j == 2 && (base == 0 || base == sign)) ||
+			    (j == 3 && base == -sign)) continue;
+			const int level = levels[j];
+			const int mag = level < 0 ? -level : level;
+			if ((pos == 15 && !mag) || mag > 2114) continue;
+			uint32_t extra = 0;
+			const uint8_t* extra_probs = NULL;
+			candidates[count].level = level;
+			candidates[count].token = token_for_abs(mag, &extra, &extra_probs);
+			const uint32_t extra_bits = (mag ? 256u : 0u) +
+			    (extra_probs ? cost_write_extra_q8(extra_probs, extra) : 0u);
+			const unsigned next = mag == 0 ? 0u : mag == 1 ? 1u : 2u;
+			candidates[count++].cost = (pos ? trellis_error(original[i], level, ac_step) : 0u) +
+			    (uint64_t)lambda * extra_bits + cost[pos + 1][next];
+		}
 		for (int ctx = 0; ctx < 3; ctx++) {
 			const uint8_t* probs = plane[coeff_bands[pos]][ctx];
-			const int previous_zero = pos != 0 && ctx == 0;
+			const int previous_zero = pos != first_coeff && ctx == 0;
 			uint64_t best = UINT64_MAX;
 			choice[pos][ctx] = 0;
 			end[pos][ctx] = 0;
@@ -391,23 +413,13 @@ void enc_vp8_trellis_bpred_ac(int16_t block[16], const int16_t original[16], int
 				best = zero_tail + (uint64_t)lambda * cost_bool_put_q8(probs[0], 0);
 				end[pos][ctx] = 1;
 			}
-			for (int j = 0; j < (pos == 0 ? 1 : 4); j++) {
-				const int level = levels[j];
-				const int mag = level < 0 ? -level : level;
-				if ((pos == 15 && !mag) || mag > 2114) continue;
-				uint32_t extra = 0;
-				const uint8_t* extra_probs = NULL;
-				const dct_token tok = token_for_abs(mag, &extra, &extra_probs);
-				uint32_t bits = cost_write_coeff_token_q8(probs, previous_zero, tok);
-				if (extra_probs) bits += cost_write_extra_q8(extra_probs, extra);
-				if (mag) bits += 256u;
-				const unsigned next = mag == 0 ? 0u : mag == 1 ? 1u : 2u;
-				const uint64_t score = (pos ? trellis_error(original[i], level, ac_step) : 0u) +
-				                       (uint64_t)lambda * bits + cost[pos + 1][next];
+			for (int j = 0; j < count; j++) {
+				const uint32_t bits = cost_write_coeff_token_q8(probs, previous_zero, candidates[j].token);
+				const uint64_t score = (uint64_t)lambda * bits + candidates[j].cost;
 				if (score < best) {
 					best = score;
 					end[pos][ctx] = 0;
-					choice[pos][ctx] = (int16_t)level;
+					choice[pos][ctx] = (int16_t)candidates[j].level;
 				}
 			}
 			cost[pos][ctx] = best;
@@ -415,7 +427,7 @@ void enc_vp8_trellis_bpred_ac(int16_t block[16], const int16_t original[16], int
 	}
 
 	unsigned ctx = (unsigned)left_has + above_has;
-	for (int pos = 0; pos < 16; pos++) {
+	for (int pos = first_coeff; pos < 16; pos++) {
 		if (end[pos][ctx]) {
 			for (; pos < 16; pos++) block[zigzag[pos]] = 0;
 			break;
@@ -1137,6 +1149,7 @@ static int enc_tokens_for_grid(EncBoolEncoder* writers, unsigned token_partition
 typedef struct {
 	EncBoolEncoder* writers;
 	unsigned partitions;
+	unsigned workers;
 	uint32_t cols, rows;
 	const uint8_t* y_modes;
 	const int16_t* coeffs;
@@ -1145,14 +1158,17 @@ typedef struct {
 	uint8_t* above_rows;
 } EncTokenJobs;
 
-static int enc_partition_job(unsigned partition, void* context) {
+static int enc_partition_job(unsigned worker, void* context) {
 	const EncTokenJobs* jobs = context;
-	EncBoolEncoder* writer = &jobs->writers[partition];
-	for (uint32_t r = partition; r < jobs->rows; r += jobs->partitions) {
-		enc_token_row(writer, r, jobs->cols, jobs->y_modes, jobs->coeffs, jobs->probs, jobs->skip,
-		              jobs->above_rows + (size_t)r * jobs->cols * 9u);
+	for (unsigned partition = worker; partition < jobs->partitions; partition += jobs->workers) {
+		EncBoolEncoder* writer = &jobs->writers[partition];
+		for (uint32_t r = partition; r < jobs->rows; r += jobs->partitions) {
+			enc_token_row(writer, r, jobs->cols, jobs->y_modes, jobs->coeffs, jobs->probs, jobs->skip,
+			              jobs->above_rows + (size_t)r * jobs->cols * 9u);
+		}
+		if (enc_bool_error(writer)) return -1;
 	}
-	return enc_bool_error(writer) ? -1 : 0;
+	return 0;
 }
 
 static uint8_t enc_partition_has_coeff(const int16_t* block, unsigned first) {
@@ -1162,7 +1178,8 @@ static uint8_t enc_partition_has_coeff(const int16_t* block, unsigned first) {
 	return 0;
 }
 
-static int enc_parallel_token_grid(EncTokenJobs* jobs) {
+static int enc_parallel_token_grid(EncTokenJobs* jobs, EncProfile* profile, uint8_t** storage) {
+	const uint64_t prepare_start = enc_profile_start(profile != NULL);
 	const size_t row_size = (size_t)jobs->cols * 9u;
 	const size_t coeffs_per_mb = 16 + 16 * 16 + 4 * 16 + 4 * 16;
 	uint8_t* rows = calloc(jobs->rows, row_size);
@@ -1203,18 +1220,28 @@ static int enc_parallel_token_grid(EncTokenJobs* jobs) {
 			}
 		}
 	}
+	size_t total = 0;
 	for (unsigned i = 0; i < jobs->partitions; i++) {
-		const size_t capacity = (bounds[i] + 7u) / 8u + 4u;
-		uint8_t* output = malloc(capacity);
-		if (!output) {
-			free(rows);
-			errno = ENOMEM;
-			return -1;
-		}
-		enc_bool_init_bounded(&jobs->writers[i], output, capacity);
+		bounds[i] = (bounds[i] + 7u) / 8u + 4u;
+		total += (bounds[i] + 63u) & ~(size_t)63u;
+	}
+	*storage = malloc(total);
+	if (!*storage) {
+		free(rows);
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t offset = 0;
+	for (unsigned i = 0; i < jobs->partitions; i++) {
+		enc_bool_init_bounded(&jobs->writers[i], *storage + offset, bounds[i]);
+		offset += (bounds[i] + 63u) & ~(size_t)63u;
 	}
 	jobs->above_rows = rows;
-	const int rc = os_parallel_run(jobs->partitions, enc_partition_job, jobs);
+	ENC_PROFILE_ADD(profile, token_prepare_ns, prepare_start);
+	const uint64_t jobs_start = enc_profile_start(profile != NULL);
+	const int rc = os_parallel_run(jobs->workers, enc_partition_job, jobs);
+	ENC_PROFILE_ADD(profile, token_jobs_ns, jobs_start);
+	if (profile) profile->token_workers = jobs->workers;
 	free(rows);
 	return rc;
 }
@@ -1734,8 +1761,8 @@ int enc_vp8_build_keyframe_intra_coeffs_ex(uint32_t width,
 	                                                  y1_dc_delta_q, y2_dc_delta_q, y2_ac_delta_q,
 	                                                  uv_dc_delta_q, uv_ac_delta_q, enable_mb_skip,
 	                                                  y_modes, uv_modes, b_modes, lf,
-	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, 1, 0, coeffs,
-	                                                  coeffs_count, out_payload, out_size);
+	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, 1, ENC_TOKEN_SERIAL, coeffs,
+	                                                  coeffs_count, NULL, out_payload, out_size);
 }
 
 int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
@@ -1754,9 +1781,10 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 										  EncVp8TokenProbsMode probs_mode,
 										  const EncVp8Segmentation* segmentation,
 										  unsigned token_partitions,
-										  int parallel_tokens,
+										  EncTokenSchedule schedule,
 										  const int16_t* coeffs,
 										  size_t coeffs_count,
+										  EncProfile* profile,
 										  uint8_t** out_payload,
 										  size_t* out_size) {
 	if (!out_payload || !out_size) {
@@ -1766,12 +1794,13 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	*out_payload = NULL;
 	*out_size = 0;
 	if (!coeffs || !vp8_token_partition_count_valid(token_partitions) ||
-	    (parallel_tokens && token_partitions == 1)) {
+	    (schedule != ENC_TOKEN_SERIAL && schedule != ENC_TOKEN_PARALLEL && schedule != ENC_TOKEN_AUTO) ||
+	    (schedule != ENC_TOKEN_SERIAL && token_partitions == 1)) {
 		errno = EINVAL;
 		return -1;
 	}
 #ifndef WEBP_HAVE_PARALLEL_TOKENS
-	if (parallel_tokens) {
+	if (schedule == ENC_TOKEN_PARALLEL) {
 		errno = ENOTSUP;
 		return -1;
 	}
@@ -1824,6 +1853,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 
 	uint8_t coeff_probs[4][8][3][num_dct_tokens - 1];
 	const uint8_t (*prob_override)[8][3][num_dct_tokens - 1] = NULL;
+	const uint64_t probs_start = enc_profile_start(profile != NULL);
 	if (probs_mode != ENC_VP8_TOKEN_PROBS_DEFAULT) {
 		if (probs_mode == ENC_VP8_TOKEN_PROBS_ADAPTIVE2) {
 			enc_vp8_compute_adaptive_coeff_probs2(coeff_probs, mb_cols, mb_rows, y_modes, coeffs);
@@ -1832,7 +1862,9 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 		}
 		prob_override = (const uint8_t (*)[8][3][num_dct_tokens - 1])coeff_probs;
 	}
+	ENC_PROFILE_ADD(profile, final_probs_ns, probs_start);
 
+	const uint64_t header_start = enc_profile_start(profile != NULL);
 	EncBoolEncoder p0;
 	enc_bool_init(&p0);
 	enc_part0_for_grid(&p0,
@@ -1854,6 +1886,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	                   token_partitions,
 	                   prob_override);
 	enc_bool_finish(&p0);
+	ENC_PROFILE_ADD(profile, header_ns, header_start);
 	if (enc_bool_error(&p0)) {
 		enc_bool_free(&p0);
 		free(mb_skip_coeff);
@@ -1870,17 +1903,21 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 
 	EncBoolEncoder tok[VP8_MAX_TOKEN_PARTITIONS];
 	for (unsigned i = 0; i < token_partitions; i++) enc_bool_init(&tok[i]);
+	uint8_t* parallel_storage = NULL;
 	int rc = -1;
+	const uint64_t token_start = enc_profile_start(profile != NULL);
 	const uint8_t (*active_probs)[8][3][num_dct_tokens - 1] = prob_override ? prob_override : default_coeff_probs;
 #ifdef WEBP_HAVE_PARALLEL_TOKENS
-	if (parallel_tokens) {
-		EncTokenJobs jobs = {tok, token_partitions, mb_cols, mb_rows, y_modes, coeffs,
+	if (schedule == ENC_TOKEN_PARALLEL || (schedule == ENC_TOKEN_AUTO && token_partitions >= 4u && mb_total >= 4096u)) {
+		const unsigned workers = schedule == ENC_TOKEN_AUTO ? 4u : token_partitions;
+		EncTokenJobs jobs = {tok, token_partitions, workers, mb_cols, mb_rows, y_modes, coeffs,
 		                     active_probs, mb_skip_coeff, NULL};
-		if (enc_parallel_token_grid(&jobs) != 0) goto free_tokens;
+		if (enc_parallel_token_grid(&jobs, profile, &parallel_storage) != 0) goto free_tokens;
 	} else
 #endif
 	if (enc_tokens_for_grid(tok, token_partitions, mb_cols, mb_rows, y_modes, coeffs,
 	                       active_probs, mb_skip_coeff) != 0) goto free_tokens;
+	ENC_PROFILE_ADD(profile, token_ns, token_start);
 	const size_t uncompressed = 10;
 	const size_t sizes_off = uncompressed + p0_size;
 	size_t total = sizes_off + 3u * (token_partitions - 1u);
@@ -1919,6 +1956,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 
 free_tokens:
 	for (unsigned i = 0; i < token_partitions; i++) enc_bool_free(&tok[i]);
+	free(parallel_storage);
 	enc_bool_free(&p0);
 	free(mb_skip_coeff);
 	return rc;

@@ -52,9 +52,16 @@ typedef struct {
 	// 0: disabled (default; evaluates all 10 modes)
 	// N>0: evaluate only the best N modes by SATD (tie-break by mode id)
 	uint32_t satd_prune_k;
-	uint32_t ac_trellis;
+	uint32_t ac_trellis; // EncTrellisFlags
 	uint32_t reuse_modes;
+	EncProfile* profile;
 } EncBpredRdoTuning;
+
+enum EncTrellisFlags {
+	ENC_TRELLIS_BPRED = 1u,
+	ENC_TRELLIS_I16 = 2u,
+	ENC_TRELLIS_UV = 4u,
+};
 
 int enc_vp8_recon_alloc(uint32_t width, uint32_t height, EncVp8ReconPlanes* out);
 void enc_vp8_recon_free(EncVp8ReconPlanes* p);

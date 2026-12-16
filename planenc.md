@@ -67,10 +67,13 @@ Current CLI:
 - `./build/encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
 - `--partitions 1|2|4|8` selects the number of VP8 token partitions.
   One is the default. `--parallel-tokens` opts into parallel writing for
-  2, 4, or 8 partitions.
-- `--trellis` is an experimental guarded luma AC trellis for dry-run
-  `bpred-rdo`. `--rdo-reuse` is an opt-in shortlist for the adaptive
-  second RDO pass.
+  2, 4, or 8 partitions. `--parallel-tokens-auto` admits large 4/8-partition
+  frames and caps the worker count at four.
+- `--trellis`, `--trellis-i16`, and `--trellis-uv` are independent guarded
+  AC trials for dry-run `bpred-rdo`. `--rdo-reuse` is an opt-in shortlist
+  for the adaptive second RDO pass.
+- `--profile` emits stage timings and sampled macroblock timings as CSV
+  on stderr.
 - `--bpred-rdo-signal entropy` estimates 4×4 mode signaling from the
   actual above and left VP8 modes. The default remains `proxy`.
 - `--loopfilter-auto` selects a deblocking level from reconstructed edges
@@ -106,14 +109,14 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
 | 15 | Lossless (`VP8L`) | Not started | (new module) |
 | 16 | Hardening/fuzzing | Not started | cross-cutting |
-| 20 | Lower-cost parallel token scheduling | Proposed | `src/encoder/enc_vp8_tokens.c`, `src/platform/` |
-| 21 | Reuse inverse-transform work in DC refinement | Proposed | `src/encoder/enc_recon.c`, `src/vp8/` |
-| 22 | Broader, cheaper coefficient trellis | Proposed | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| 21 | Reuse inverse-transform work in DC refinement | Byte-exact prototypes tested; no speedup | `src/encoder/enc_recon.c`, `src/vp8/` |
+| 22 | Broader, cheaper coefficient trellis | Opt-in trials implemented; quality/speed gate open | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| 23 | Reduce candidate coefficient-rate cost | Profiled; not started | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
 bytes for each supported parallel partition count. [encoder.md](encoder.md)
-records the measurements for the completed M17, M18, and M19.
+records the completed experiments and measurements.
 
 ## Test data layout (repo contract)
 
@@ -181,26 +184,29 @@ Goal: make the encoder safe and deterministic.
 - Add fuzz-ish tests for PNG loader
 - Ensure encoder never writes malformed containers on invalid input
 
-### M20 — Lower-cost parallel token scheduling
-
-Measure when thread startup and preparation outweigh parallel token work.
-Reuse row-context and size information where possible, and test a
-workload-based admission rule before enabling concurrency automatically.
-Keep serial and parallel bytes identical across worker counts.
-
 ### M21 — Reuse inverse-transform work in DC refinement
 
-The three DC trials share the same AC coefficients. Investigate sharing
-the AC part of the inverse transform without changing VP8 integer
-rounding. Verify byte-identical encodes, then measure end-to-end RDO time
-on both native targets before keeping the optimization.
+Reusing the shared AC transform was byte-exact, but the best portable
+prototype only tied Clang's auto-vectorized ARM64 IDCT in isolation.
+Keep the existing kernel. Revisit with a vector-friendly layout or
+avoid materializing unused samples during the boundary-error check.
+Require byte-identical results and an analysis-time gain on native targets.
 
 ### M22 — Broader, cheaper coefficient trellis
 
-The guarded B_PRED luma trellis is opt-in. Test pruning its search and
-extending it to I16 and chroma on separate trials. Require a larger
-matched-SSIM size gain than the current luma-only path, without meaningful
-RGB PSNR losses or an excessive encode-time cost on held-out photos.
+The cheaper B_PRED search now deduplicates candidate levels and shares
+cost work across contexts. Additional I16 luma and chroma trials are
+independently opt-in. I16 did not improve rate-distortion; chroma's small
+gains did not justify its CPU cost. Revisit candidate admission and use
+held-out photos before considering a default.
+
+### M23 — Reduce candidate coefficient-rate cost
+
+The encoder profile shows that coefficient-rate estimation is a larger
+target than final token writing in RDO. Measure table reuse or an exact
+shortlist cost to avoid rescoring rejected candidates. Require identical
+encoded output for exact shortcuts; evaluate approximations on matched
+SSIM, RGB PSNR, and native encode time.
 
 ---
 

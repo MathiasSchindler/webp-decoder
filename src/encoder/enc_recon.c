@@ -452,6 +452,7 @@ static void fill4x4_const(uint8_t out4x4[16], uint8_t v) {
 }
 
 static void dequant4x4_inplace(int16_t coeffs[16], int dc_step, int ac_step);
+static void dequant_i16_luma(const int16_t coeffs[16], int16_t y2_dc, int ac_step, int16_t out[16]);
 static void inv_wht4x4(const int16_t* input, int16_t* output);
 static void inv_dct4x4(const int16_t* input, int16_t* output);
 
@@ -573,31 +574,68 @@ static void refine_dc_quant4x4(int16_t coeff[16], int dc_step, int ac_step,
 	memcpy(res, candidate_res[best], sizeof(candidate_res[best]));
 }
 
-static int try_bpred_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_t pred[16],
-                             int dc_step, int ac_step, uint8_t left_has, uint8_t above_has, uint32_t lambda,
-                             const uint8_t probs[4][8][3][11]) {
+static int try_ac_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_t pred[16],
+                          int dc_step, int ac_step, int plane, int16_t y2_dc,
+                          uint8_t left_has, uint8_t above_has, uint32_t lambda,
+                          const uint8_t probs[4][8][3][11], int16_t residual[16]) {
+	const int first = plane == 0;
 	int16_t trial[16], original[16];
 	memcpy(trial, coeff, sizeof(trial));
 	enc_vp8_ftransform4x4(src, 4, pred, 4, original);
-	enc_vp8_trellis_bpred_ac(trial, original, ac_step, left_has, above_has, lambda, probs);
+	enc_vp8_trellis_ac(trial, original, ac_step, plane, first, left_has, above_has, lambda, probs);
 	if (memcmp(trial, coeff, sizeof(trial)) == 0) return 0;
 	const uint32_t old_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
-	    3, 0, left_has, above_has, coeff, NULL, probs);
+	    plane, first, left_has, above_has, coeff, NULL, probs);
 	const uint32_t new_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
-	    3, 0, left_has, above_has, trial, NULL, probs);
+	    plane, first, left_has, above_has, trial, NULL, probs);
 	if (new_bits > old_bits) return 0;
 
 	int16_t deq[16], before[16], after[16];
-	memcpy(deq, coeff, sizeof(deq));
-	dequant4x4_inplace(deq, dc_step, ac_step);
-	inv_dct4x4(deq, before);
-	memcpy(deq, trial, sizeof(deq));
-	dequant4x4_inplace(deq, dc_step, ac_step);
-	inv_dct4x4(deq, after);
+	for (int i = 0; i < 2; i++) {
+		const int16_t* block = i == 0 ? coeff : trial;
+		if (first) dequant_i16_luma(block, y2_dc, ac_step, deq);
+		else {
+			memcpy(deq, block, sizeof(deq));
+			dequant4x4_inplace(deq, dc_step, ac_step);
+		}
+		inv_dct4x4(deq, i == 0 ? before : after);
+	}
 	if (sse4x4_src_vs_recon(src, pred, after) > sse4x4_src_vs_recon(src, pred, before) ||
 	    sse4x4_boundary_src_vs_recon(src, pred, after) > sse4x4_boundary_src_vs_recon(src, pred, before)) return 0;
 	memcpy(coeff, trial, sizeof(trial));
+	if (residual) memcpy(residual, after, sizeof(after));
 	return 1;
+}
+
+static void trellis_fixed_prediction(int16_t blocks[][16], int plane, const int16_t* y2_dc,
+                                     const uint8_t* src, uint32_t src_stride, uint32_t w, uint32_t h,
+                                     uint32_t x0, uint32_t y0, const uint8_t* pred, uint32_t side,
+                                     int dc_step, int ac_step, uint32_t lambda,
+                                     const uint8_t probs[4][8][3][11], uint8_t* recon) {
+	uint8_t above[4] = {0};
+	for (uint32_t by = 0, n = 0; by < side; by += 4) {
+		uint8_t left = 0;
+		for (uint32_t bx = 0; bx < side; bx += 4, n++) {
+			uint8_t src4[16], pred4[16];
+			int16_t residual[16];
+			fill4x4_clamped(src4, src, src_stride, w, h, x0 + bx, y0 + by);
+			for (uint32_t y = 0; y < 4; y++) memcpy(pred4 + 4 * y, pred + (by + y) * side + bx, 4);
+			const int changed = try_ac_trellis(blocks[n], src4, pred4, dc_step, ac_step, plane,
+			                                  y2_dc ? y2_dc[n] : 0, left, above[bx / 4], lambda,
+			                                  probs, residual);
+			if (changed && recon) {
+				for (uint32_t y = 0; y < 4; y++) {
+					for (uint32_t x = 0; x < 4; x++) {
+						const unsigned i = y * 4 + x;
+						recon[(by + y) * side + bx + x] = clamp255_i32(pred4[i] + residual[i]);
+					}
+				}
+			}
+			left = 0;
+			for (int i = plane == 0; i < 16; i++) left |= (uint8_t)(blocks[n][i] != 0);
+			above[bx / 4] = left;
+		}
+	}
 }
 
 static uint32_t sad8x8_plane_src_vs_pred(const uint8_t* src,
@@ -690,6 +728,11 @@ static void dequant4x4_inplace(int16_t coeffs[16], int dc_step, int ac_step) {
 	for (int i = 1; i < 16; ++i) {
 		coeffs[i] = (int16_t)((int)coeffs[i] * ac_step);
 	}
+}
+
+static void dequant_i16_luma(const int16_t coeffs[16], int16_t y2_dc, int ac_step, int16_t out[16]) {
+	out[0] = y2_dc; // Already dequantized before the inverse Walsh transform.
+	for (int i = 1; i < 16; i++) out[i] = (int16_t)((int)coeffs[i] * ac_step);
 }
 
 int enc_vp8_encode_dc_pred_inloop(const EncYuv420Image* yuv,
@@ -864,9 +907,7 @@ int enc_vp8_encode_dc_pred_inloop(const EncYuv420Image* yuv,
 			inv_wht4x4(y2_deq, y_dc16);
 			for (int n = 0; n < 16; ++n) {
 				int16_t block_coeffs[16];
-				for (int i = 0; i < 16; ++i) block_coeffs[i] = tmp[n][i];
-				block_coeffs[0] = y_dc16[n];
-				dequant4x4_inplace(block_coeffs, qf.y1_dc, qf.y1_ac);
+				dequant_i16_luma(tmp[n], y_dc16[n], qf.y1_ac, block_coeffs);
 				int16_t res[16];
 				inv_dct4x4(block_coeffs, res);
 				const uint32_t bx = (uint32_t)(n & 3) * 4u;
@@ -962,6 +1003,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 					 EncVp8LoopFilterParams* auto_filter_out,
 					 const EncBpredRdoTuning* tuning) {
 	const int refine = tuning && tuning->rate_mode != 0 && token_probs_mode != ENC_VP8_TOKEN_PROBS_DEFAULT;
+	EncProfile* profile = tuning ? tuning->profile : NULL;
 
 	// Pass 1: always run with default probability tables for entropy-rate estimation.
 	uint8_t* y1 = NULL;
@@ -974,6 +1016,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	size_t c1n = 0;
 	uint8_t q1 = 0;
 
+	const uint64_t pass1_start = enc_profile_start(profile != NULL);
 	int rc = enc_vp8_encode_bpred_uv_rdo_inloop_pass(yuv,
 	                                               quality,
 	                                               /*coeff_probs_override=*/NULL,
@@ -990,6 +1033,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                               refine ? NULL : auto_filter_out,
 	                                               NULL,
 	                                               tuning);
+	ENC_PROFILE_ADD(profile, pass1_ns, pass1_start);
 	if (rc != 0) return rc;
 
 	// Only refine when a rate estimator is enabled AND token probs are adaptive.
@@ -1007,6 +1051,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	}
 
 	// Pass 2: derive a coeff-prob table from pass1, and use it for rate estimation.
+	const uint64_t probs_start = enc_profile_start(profile != NULL);
 	const uint32_t mb_cols = (yuv->width + 15u) >> 4;
 	const uint32_t mb_rows = (yuv->height + 15u) >> 4;
 	uint8_t probs1[4][8][3][11];
@@ -1015,6 +1060,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	} else {
 		enc_vp8_compute_adaptive_coeff_probs(probs1, mb_cols, mb_rows, y1, c1);
 	}
+	ENC_PROFILE_ADD(profile, rdo_probs_ns, probs_start);
 
 	free(c1);
 	free(uv1);
@@ -1025,6 +1071,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 		b1 = y1 = NULL;
 	}
 	const EncRdoModeHints hints = {y1, b1};
+	const uint64_t pass2_start = enc_profile_start(profile != NULL);
 	rc = enc_vp8_encode_bpred_uv_rdo_inloop_pass(yuv,
 	                                             quality,
 	                                             (const uint8_t (*)[8][3][11])probs1,
@@ -1041,6 +1088,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                             auto_filter_out,
 	                                             reuse ? &hints : NULL,
 	                                             tuning);
+	ENC_PROFILE_ADD(profile, pass2_ns, pass2_start);
 	free(b1);
 	free(y1);
 	return rc;
@@ -1276,9 +1324,7 @@ int enc_vp8_encode_i16x16_uv_sad_inloop(const EncYuv420Image* yuv,
 			inv_wht4x4(y2_deq, y_dc16);
 			for (int n = 0; n < 16; ++n) {
 				int16_t block_coeffs[16];
-				for (int i = 0; i < 16; ++i) block_coeffs[i] = tmp[n][i];
-				block_coeffs[0] = y_dc16[n];
-				dequant4x4_inplace(block_coeffs, qf.y1_dc, qf.y1_ac);
+				dequant_i16_luma(tmp[n], y_dc16[n], qf.y1_ac, block_coeffs);
 				int16_t res[16];
 				inv_dct4x4(block_coeffs, res);
 				const uint32_t bx = (uint32_t)(n & 3) * 4u;
@@ -1786,6 +1832,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	int quant_mode = 0;
 	uint32_t ac_deadzone_pct = 0;
 	uint32_t satd_prune_k = 0;
+	EncProfile* profile = tuning ? tuning->profile : NULL;
 	const uint32_t satd_prune_min_qindex = 12;
 	if (tuning) {
 		lambda_mul = tuning->lambda_mul ? tuning->lambda_mul : 1;
@@ -1861,6 +1908,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			const EncVp8QuantFactors qf = recon_factors[segment];
 			const EncVp8QuantFactors quant = quant_factors[segment];
 			y_modes[mb_index] = 4; // B_PRED
+			// Rotate the sampled column instead of following a fixed row stride.
+			EncProfile* sample = profile && (mb_index & 127u) == ((mb_index >> 7) * 73u & 127u) ? profile : NULL;
+			if (sample) sample->sampled_mbs++;
+			uint64_t sample_stage = enc_profile_start(sample != NULL);
 
 			// --- UV (8x8) mode selection (quantization-aware SSE) ---
 			int have_above_c = (mby > 0);
@@ -2021,7 +2072,17 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 			memcpy(pred_u8, best_pred_u8, sizeof(pred_u8));
 			memcpy(pred_v8, best_pred_v8, sizeof(pred_v8));
+			if (tuning && (tuning->ac_trellis & ENC_TRELLIS_UV)) {
+				const uint64_t trellis_start = enc_profile_start(sample != NULL);
+				trellis_fixed_prediction(best_ublk, 2, NULL, yuv->u, yuv->uv_stride, uv_w, uv_h,
+				                         ux0, uy0, pred_u8, 8, qf.uv_dc, qf.uv_ac, lambda_uv, coeff_probs_override, NULL);
+				trellis_fixed_prediction(best_vblk, 2, NULL, yuv->v, yuv->uv_stride, uv_w, uv_h,
+				                         ux0, uy0, pred_v8, 8, qf.uv_dc, qf.uv_ac, lambda_uv, coeff_probs_override, NULL);
+				ENC_PROFILE_ADD(sample, sample_trellis_ns, trellis_start);
+			}
 			uv_modes[mb_index] = (uint8_t)best_uv_mode;
+			ENC_PROFILE_ADD(sample, sample_uv_ns, sample_stage);
+			sample_stage = enc_profile_start(sample != NULL);
 
 			const uint32_t lambda_y = rdo_lambda_from_qindex(qf.qindex, lambda_mul, lambda_div);
 
@@ -2143,12 +2204,17 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 					for (int mi = 0; mi < cand_modes_count; mi++) {
 						const Vp8BMode mode = (Vp8BMode)cand_modes_sorted[mi];
+						uint64_t sample_candidate = enc_profile_start(sample != NULL);
 						bpred4x4(pred4, &A8[1], L4, mode);
 						int16_t coeff[16];
 						enc_vp8_ftransform4x4(src4, 4, pred4, 4, coeff);
 						rdo_quantize4x4_inplace(coeff, quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct);
+						ENC_PROFILE_ADD(sample, sample_forward_ns, sample_candidate);
+						sample_candidate = enc_profile_start(sample != NULL);
 						int16_t res[16];
 						refine_dc_quant4x4(coeff, qf.y1_dc, qf.y1_ac, src4, pred4, res);
+						ENC_PROFILE_ADD(sample, sample_dc_ns, sample_candidate);
+						sample_candidate = enc_profile_start(sample != NULL);
 						uint32_t rate = 0;
 						uint8_t has = 0;
 						if (!mode_bits_q8) rate += rdo_bmode_signal_cost(mode);
@@ -2166,6 +2232,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							rate += rdo_rate_proxy4x4(coeff);
 							for (int i = 0; i < 16; i++) has |= (uint8_t)(coeff[i] != 0);
 						}
+						ENC_PROFILE_ADD(sample, sample_rate_ns, sample_candidate);
 
 						uint32_t sse = sse4x4_src_vs_recon(src4, pred4, res);
 						uint32_t cost = sse + (uint32_t)((uint64_t)lambda_y * (uint64_t)rate);
@@ -2188,11 +2255,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						best_has = 0;
 					}
 
-					if (tuning && tuning->ac_trellis &&
-					    try_bpred_trellis(best_coeff, src4, best_pred4, qf.y1_dc, qf.y1_ac,
-					                      left_has_ctx, above_has_ctx, lambda_y, coeff_probs_override)) {
-						best_has = 0;
-						for (int i = 0; i < 16; i++) best_has |= (uint8_t)(best_coeff[i] != 0);
+					if (tuning && (tuning->ac_trellis & ENC_TRELLIS_BPRED)) {
+						const uint64_t trellis_start = enc_profile_start(sample != NULL);
+						if (try_ac_trellis(best_coeff, src4, best_pred4, qf.y1_dc, qf.y1_ac, 3, 0,
+						                   left_has_ctx, above_has_ctx, lambda_y, coeff_probs_override, NULL)) {
+							best_has = 0;
+							for (int i = 0; i < 16; i++) best_has |= (uint8_t)(best_coeff[i] != 0);
+						}
+						ENC_PROFILE_ADD(sample, sample_trellis_ns, trellis_start);
 					}
 					cand_b_modes[blk] = (uint8_t)best_mode;
 					if (mode_bits_q8) bpred_signal_bits_q8 += mode_bits_q8[best_mode];
@@ -2231,6 +2301,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			}
 
 			// --- Candidate B: I16 (16x16) with quant-aware RDO ---
+			ENC_PROFILE_ADD(sample, sample_bpred_ns, sample_stage);
+			sample_stage = enc_profile_start(sample != NULL);
 			uint32_t best_cost_i16 = 0xFFFFFFFFu;
 			Vp8I16Mode best_i16_mode = VP8_I16_DC_PRED;
 			int16_t best_i16_y2[16];
@@ -2346,9 +2418,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				uint32_t sse_mb = 0;
 				for (uint32_t n = 0; n < 16; ++n) {
 					int16_t block_coeffs[16];
-					for (int i = 0; i < 16; ++i) block_coeffs[i] = tmp[n][i];
-					block_coeffs[0] = y_dc16[n];
-					dequant4x4_inplace(block_coeffs, qf.y1_dc, qf.y1_ac);
+					dequant_i16_luma(tmp[n], y_dc16[n], qf.y1_ac, block_coeffs);
 					int16_t res[16];
 					inv_dct4x4(block_coeffs, res);
 					const uint32_t bx = (uint32_t)(n & 3) * 4u;
@@ -2386,6 +2456,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			}
 
 			// Decide macroblock luma mode and commit coeffs + recon.
+			ENC_PROFILE_ADD(sample, sample_i16_ns, sample_stage);
 			uint32_t cost_bpred_cmp = cost_bpred;
 			if (use_dry_run_rate) {
 				// Recompute B_PRED macroblock cost using a dry-run token bitcount (mode selection inside
@@ -2437,6 +2508,17 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			int16_t* mbdst = out + mb_index * coeffs_per_mb;
 			int16_t* ydst = mbdst + 16;
 			if (choose_i16) {
+				if (tuning && (tuning->ac_trellis & ENC_TRELLIS_I16)) {
+					const uint64_t trellis_start = enc_profile_start(sample != NULL);
+					pred16x16_build(pred_tmp, best_i16_mode, A16, L16, have_above, have_left, 127, 129, above_left);
+					memcpy(y2_deq, best_i16_y2, sizeof(y2_deq));
+					dequant4x4_inplace(y2_deq, qf.y2_dc, qf.y2_ac);
+					inv_wht4x4(y2_deq, y_dc16);
+					trellis_fixed_prediction(best_i16_yblk, 0, y_dc16, yuv->y, yuv->y_stride, w, h,
+					                         x0, y0, pred_tmp, 16, qf.y1_dc, qf.y1_ac, lambda_y,
+					                         coeff_probs_override, best_i16_recon_y);
+					ENC_PROFILE_ADD(sample, sample_trellis_ns, trellis_start);
+				}
 				y_modes[mb_index] = (uint8_t)best_i16_mode;
 				for (int i = 0; i < 16; ++i) mbdst[i] = best_i16_y2[i];
 				for (int n = 0; n < 16; ++n) {
@@ -2512,8 +2594,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	}
 
 	if (auto_filter_out) {
+		const uint64_t filter_start = enc_profile_start(profile != NULL);
 		const EncYuv420Image reconstructed = {w, h, recon.y_stride, recon.uv_stride, recon.y, recon.u, recon.v};
 		enc_vp8_loopfilter_auto((uint8_t)qindex, yuv, &reconstructed, y_modes, out, coeffs_per_mb, auto_filter_out);
+		ENC_PROFILE_ADD(profile, filter_ns, filter_start);
 	}
 	enc_vp8_recon_free(&recon);
 	*y_modes_out = y_modes;

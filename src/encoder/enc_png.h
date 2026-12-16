@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "enc_profile.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +28,7 @@ Supported subset:
 Returns 0 on success, -1 on failure.
 */
 int enc_png_read_file(const char* path, EncPngImage* out_img);
+int enc_png_read_file_profiled(const char* path, EncPngImage* out_img, EncProfile* profile);
 
 void enc_png_free(EncPngImage* img);
 

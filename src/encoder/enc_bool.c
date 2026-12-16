@@ -67,7 +67,7 @@ void enc_bool_init_bounded(EncBoolEncoder* e, uint8_t* buffer, size_t capacity) 
 
 void enc_bool_free(EncBoolEncoder* e) {
 	if (!e) return;
-	free(e->buf);
+	if (!e->bounded) free(e->buf);
 	memset(e, 0, sizeof(*e));
 }
 

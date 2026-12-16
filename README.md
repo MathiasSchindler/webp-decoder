@@ -91,12 +91,15 @@ Use `--segmentation` with `bpred-rdo` to try variance-based macroblock
 quantization. It is off by default.
 Use `--partitions 2`, `--partitions 4`, or `--partitions 8` to split tokens
 by macroblock row. `--parallel-tokens` writes those partitions concurrently
-on Linux x86-64 and Windows ARM64 without changing the bytes. The default
-is one partition and serial writing.
+on Linux x86-64 and Windows ARM64 without changing the bytes.
+`--parallel-tokens-auto` keeps small frames serial and uses four workers
+for 4/8 partitions at 4,096 macroblocks or more. The default is one
+partition and serial writing.
 
-The `bpred-rdo` options `--trellis` and `--rdo-reuse` are experimental:
-the first tests alternative luma AC coefficients with dry-run rate
-estimation; the second reuses selected modes in the adaptive second pass.
+`--trellis`, `--trellis-i16`, and `--trellis-uv` run independent AC
+coefficient trials with dry-run `bpred-rdo`. `--rdo-reuse` is an experimental
+shortlist for the adaptive second pass. Use `--profile` to report encoder
+stage timings as CSV on stderr without changing the WebP output.
 
 ## Further reading
 

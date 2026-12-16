@@ -63,61 +63,52 @@ static int br_align_byte(BitReader* br) {
 }
 
 typedef struct Huff {
-	// Canonical Huffman decode: small linear decode is OK for now.
-	// code -> symbol via (code,len) matching.
-	uint16_t sym[288];
-	uint8_t len[288];
-	int count;
+	uint16_t symbols[288];
+	uint16_t first_code[16];
+	uint16_t first_symbol[16];
+	uint16_t count[16];
+	int max_bits;
 } Huff;
 
 static int huff_build(Huff* h, const uint8_t* lengths, int count) {
-	// Build canonical codes; store per-symbol lengths; decoding does bit-by-bit match.
-	h->count = count;
+	memset(h->count, 0, sizeof(h->count));
+	h->max_bits = 0;
 	for (int i = 0; i < count; i++) {
-		h->sym[i] = (uint16_t)i;
-		h->len[i] = lengths[i];
+		const unsigned n = lengths[i];
+		if (n > 15u) return -1;
+		if (n != 0) h->count[n]++;
+	}
+	unsigned code = 0;
+	unsigned offset = 0;
+	uint16_t next[16];
+	for (int n = 1; n <= 15; n++) {
+		code = (code + h->count[n - 1]) << 1;
+		if (code + h->count[n] > (1u << n)) return -1;
+		h->first_code[n] = (uint16_t)code;
+		h->first_symbol[n] = (uint16_t)offset;
+		next[n] = (uint16_t)offset;
+		offset += h->count[n];
+		if (h->count[n]) h->max_bits = n;
+	}
+	for (int i = 0; i < count; i++) {
+		const unsigned n = lengths[i];
+		if (n != 0) h->symbols[next[n]++] = (uint16_t)i;
 	}
 	return 0;
 }
 
 static int huff_decode(BitReader* br, const Huff* h, int* out_sym) {
-	// Slow but simple: read up to 15 bits, try all symbols with matching length.
-	// For Milestone 0 correctness > speed.
 	uint32_t code = 0;
-	for (int n = 1; n <= 15; n++) {
+	for (int n = 1; n <= h->max_bits; n++) {
 		uint32_t bit;
 		if (br_read_bits(br, 1, &bit) != 0) return -1;
-		code |= bit << (n - 1);
-
-		// Canonical Huffman is defined MSB-first, but DEFLATE transmits LSB-first.
-		// We are accumulating LSB-first codes; to match canonical ordering we'd need a table.
-		// Instead, we build decoding using DEFLATE's bit-reversed codes on the fly.
-		// We'll compute the bit-reversed value for n bits and match it against canonical codes.
-		uint32_t rev = 0;
-		for (int i = 0; i < n; i++) rev = (rev << 1) | ((code >> i) & 1u);
-
-		// Build canonical code ranges each call is expensive; keep it simple but correct:
-		// Generate canonical codes from lengths and compare.
-		uint16_t bl_count[16] = {0};
-		for (int i = 0; i < h->count; i++) {
-			uint8_t l = h->len[i];
-			// Length 0 means "symbol absent" and must not participate in canonical code generation.
-			if (l >= 1 && l <= 15) bl_count[l]++;
-		}
-		uint16_t next_code[16] = {0};
-		uint16_t c = 0;
-		for (int bits = 1; bits <= 15; bits++) {
-			c = (uint16_t)((c + bl_count[bits - 1]) << 1);
-			next_code[bits] = c;
-		}
-		for (int sym = 0; sym < h->count; sym++) {
-			uint8_t l = h->len[sym];
-			if (l != (uint8_t)n) continue;
-			uint16_t canon = next_code[n]++;
-			if (canon == (uint16_t)rev) {
-				*out_sym = sym;
-				return 0;
-			}
+		// DEFLATE packs the next bit at the low end of the bit reader, but
+		// emits each Huffman code from its most significant bit first.
+		code = (code << 1) | bit;
+		const uint32_t index = code - h->first_code[n];
+		if (index < h->count[n]) {
+			*out_sym = h->symbols[h->first_symbol[n] + index];
+			return 0;
 		}
 	}
 	return -1;
@@ -209,7 +200,7 @@ static int inflate_zlib(const uint8_t* in, size_t in_len, uint8_t* out, size_t o
 				cl_len[CL_ORDER[i]] = (uint8_t)v;
 			}
 			Huff cl_h;
-			(void)huff_build(&cl_h, cl_len, 19);
+			if (huff_build(&cl_h, cl_len, 19) != 0) return -1;
 
 			uint32_t idx = 0;
 			uint8_t prev = 0;
@@ -362,7 +353,7 @@ static int unfilter(uint8_t* out, const uint8_t* in, uint32_t w, uint32_t h, int
 	return 0;
 }
 
-int enc_png_read_file(const char* path, EncPngImage* out_img) {
+int enc_png_read_file_profiled(const char* path, EncPngImage* out_img, EncProfile* profile) {
 	if (!out_img) return -1;
 	memset(out_img, 0, sizeof(*out_img));
 
@@ -505,12 +496,14 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 		return -1;
 	}
 
+	uint64_t start = enc_profile_start(profile != NULL);
 	if (inflate_zlib(idat, idat_size, inflated, inflated_size) != 0) {
 		free(inflated);
 		free(idat);
 		errno = EINVAL;
 		return -1;
 	}
+	ENC_PROFILE_ADD(profile, png_inflate_ns, start);
 	free(idat);
 
 	uint8_t* raw = (uint8_t*)malloc((size_t)height * src_stride);
@@ -519,12 +512,14 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 		errno = ENOMEM;
 		return -1;
 	}
+	start = enc_profile_start(profile != NULL);
 	if (unfilter(raw, inflated, width, height, src_channels * bytes_per_sample) != 0) {
 		free(raw);
 		free(inflated);
 		errno = EINVAL;
 		return -1;
 	}
+	ENC_PROFILE_ADD(profile, png_unfilter_ns, start);
 	free(inflated);
 
 	// Convert to 8-bit samples if needed.
@@ -590,6 +585,10 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 	out_img->channels = (uint8_t)dst_channels;
 	out_img->data = pix;
 	return 0;
+}
+
+int enc_png_read_file(const char* path, EncPngImage* out_img) {
+	return enc_png_read_file_profiled(path, out_img, NULL);
 }
 
 void enc_png_free(EncPngImage* img) {

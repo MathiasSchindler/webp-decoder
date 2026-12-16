@@ -48,8 +48,12 @@ static void usage(const char* argv0) {
 	                 "  --bpred-rdo-qscale-uv-ac N  Tune bpred-rdo: scale UV AC quant step percent (default 130)\n"
 	                 "  --bpred-rdo-satd-prune-k N  Tune bpred-rdo: keep best N 4x4 modes by SATD before full eval (default 0=off)\n");
 	fmt_write_str(OS_STDERR, "  --trellis            Optimize selected B_PRED luma AC coefficients (dry-run only)\n");
+	fmt_write_str(OS_STDERR, "  --trellis-i16        Try trellis on selected I16 luma AC (dry-run only)\n");
+	fmt_write_str(OS_STDERR, "  --trellis-uv         Try trellis on selected chroma AC (dry-run only)\n");
 	fmt_write_str(OS_STDERR, "  --rdo-reuse          Shortlist second-pass modes using first-pass decisions\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens    Write 2, 4, or 8 token partitions in parallel\n");
+	fmt_write_str(OS_STDERR, "  --parallel-tokens-auto  Use up to four workers for large 4/8-partition frames\n");
+	fmt_write_str(OS_STDERR, "  --profile            Write stage timings and sampled RDO times as CSV to stderr\n");
 }
 
 static void write_path_error(const char* path, const char* msg) {
@@ -59,6 +63,33 @@ static void write_path_error(const char* path, const char* msg) {
 	fmt_write_str(OS_STDERR, " (errno=");
 	fmt_write_i32(OS_STDERR, errno);
 	fmt_write_str(OS_STDERR, ")\n");
+}
+
+static void print_profile(const EncProfile* p) {
+	static const char* const names[] = {
+		"png", "rgb_to_yuv", "segmentation", "analysis", "assemble", "write", "png_inflate", "png_unfilter",
+		"rd_pass1", "rd_pass2", "rd_probabilities", "auto_filter",
+		"final_probabilities", "partition_header", "tokens", "token_prepare", "token_jobs",
+		"sample_uv", "sample_bpred", "sample_i16", "sample_forward_quant",
+		"sample_dc_refine", "sample_coefficient_rate", "sample_trellis",
+		"sample_macroblocks", "parallel_jobs",
+	};
+	const uint64_t values[] = {
+		p->png_ns, p->yuv_ns, p->segmentation_ns, p->analysis_ns, p->assembly_ns, p->output_ns,
+		p->png_inflate_ns, p->png_unfilter_ns,
+		p->pass1_ns, p->pass2_ns, p->rdo_probs_ns, p->filter_ns,
+		p->final_probs_ns, p->header_ns, p->token_ns, p->token_prepare_ns, p->token_jobs_ns,
+		p->sample_uv_ns, p->sample_bpred_ns, p->sample_i16_ns, p->sample_forward_ns,
+		p->sample_dc_ns, p->sample_rate_ns, p->sample_trellis_ns,
+		p->sampled_mbs, p->token_workers,
+	};
+	fmt_write_str(OS_STDERR, "metric,unit,value\n");
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		fmt_write_str(OS_STDERR, names[i]);
+		fmt_write_str(OS_STDERR, i + 2u < sizeof(names) / sizeof(names[0]) ? ",ns," : ",count,");
+		fmt_write_u64(OS_STDERR, values[i]);
+		fmt_write_nl(OS_STDERR);
+	}
 }
 
 static int parse_int(const char* s, int* out) {
@@ -94,7 +125,8 @@ static int parse_mode(const char* s, EncMode* out) {
 int main(int argc, char** argv) {
 	int quality = 75;
 	int token_partitions = 1;
-	int parallel_tokens = 0;
+	EncTokenSchedule token_schedule = ENC_TOKEN_SERIAL;
+	int enable_profile = 0;
 	int loopfilter_override = -1;
 	int enable_mb_skip = 0;
 	int enable_segmentation = 0;
@@ -142,7 +174,17 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		if (strcmp(argv[argi], "--parallel-tokens") == 0) {
-			parallel_tokens = 1;
+			token_schedule = ENC_TOKEN_PARALLEL;
+			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--parallel-tokens-auto") == 0) {
+			token_schedule = ENC_TOKEN_AUTO;
+			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--profile") == 0) {
+			enable_profile = 1;
 			argi++;
 			continue;
 		}
@@ -300,7 +342,17 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		if (strcmp(argv[argi], "--trellis") == 0) {
-			ac_trellis = 1;
+			ac_trellis |= ENC_TRELLIS_BPRED;
+			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--trellis-i16") == 0) {
+			ac_trellis |= ENC_TRELLIS_I16;
+			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--trellis-uv") == 0) {
+			ac_trellis |= ENC_TRELLIS_UV;
 			argi++;
 			continue;
 		}
@@ -316,8 +368,8 @@ int main(int argc, char** argv) {
 		usage(argv[0]);
 		return 2;
 	}
-	if (parallel_tokens && token_partitions == 1) {
-		fmt_write_str(OS_STDERR, "error: --parallel-tokens requires --partitions 2, 4, or 8\n");
+	if (token_schedule != ENC_TOKEN_SERIAL && token_partitions == 1) {
+		fmt_write_str(OS_STDERR, "error: parallel token options require --partitions 2, 4, or 8\n");
 		return 2;
 	}
 	if (enable_segmentation && mode != ENC_MODE_BPRED_RDO) {
@@ -325,7 +377,7 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	if (ac_trellis && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode != 2)) {
-		fmt_write_str(OS_STDERR, "error: --trellis requires bpred-rdo with dry-run rate estimation\n");
+		fmt_write_str(OS_STDERR, "error: trellis options require bpred-rdo with dry-run rate estimation\n");
 		return 2;
 	}
 	if (reuse_modes && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode == 0 ||
@@ -341,8 +393,11 @@ int main(int argc, char** argv) {
 	const char* in_path = argv[argi++];
 	const char* out_path = argv[argi++];
 
+	EncProfile timings = {0};
+	EncProfile* profile = enable_profile ? &timings : NULL;
+	uint64_t start = enc_profile_start(enable_profile);
 	EncPngImage img;
-	if (enc_png_read_file(in_path, &img) != 0) {
+	if (enc_png_read_file_profiled(in_path, &img, profile) != 0) {
 		write_path_error(in_path, "enc_png_read_file failed");
 		return 1;
 	}
@@ -354,7 +409,9 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+	ENC_PROFILE_ADD(profile, png_ns, start);
 
+	start = enc_profile_start(enable_profile);
 	EncYuv420Image yuv;
 	const uint32_t stride = img.width * (uint32_t)img.channels;
 	if (enc_yuv420_from_rgb_libwebp(img.data, img.width, img.height, stride, img.channels, &yuv) != 0) {
@@ -362,7 +419,9 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+	ENC_PROFILE_ADD(profile, yuv_ns, start);
 
+	start = enc_profile_start(enable_profile);
 	EncVp8Segmentation segments = {0};
 	if (enable_segmentation &&
 	    enc_vp8_segmentation_from_luma(&yuv, enc_vp8_qindex_from_quality_libwebp(quality), &segments) != 0) {
@@ -371,6 +430,7 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+	ENC_PROFILE_ADD(profile, segmentation_ns, start);
 	const EncVp8Segmentation* segmentation = segments.ids ? &segments : NULL;
 
 	uint8_t* y_modes = NULL;
@@ -385,6 +445,7 @@ int main(int argc, char** argv) {
 	EncVp8LoopFilterParams filter = {0};
 
 	int rc = 0;
+	start = enc_profile_start(enable_profile);
 	if (mode == ENC_MODE_DC) {
 		rc = enc_vp8_encode_dc_pred_inloop(&yuv, quality, &coeffs, &coeffs_count, &qindex);
 	} else if (mode == ENC_MODE_I16) {
@@ -412,6 +473,7 @@ int main(int argc, char** argv) {
 		tuning.satd_prune_k = (uint32_t)bpred_rdo_satd_prune_k;
 		tuning.ac_trellis = (uint32_t)ac_trellis;
 		tuning.reuse_modes = (uint32_t)reuse_modes;
+		tuning.profile = profile;
 		rc = enc_vp8_encode_bpred_uv_rdo_inloop(&yuv,
 		                                       quality,
 						       token_probs_mode,
@@ -440,6 +502,7 @@ int main(int argc, char** argv) {
 		                                       &coeffs_count,
 		                                       &qindex);
 	}
+	ENC_PROFILE_ADD(profile, analysis_ns, start);
 	if (rc != 0) {
 		write_path_error(in_path, "VP8 analysis/quant/recon failed");
 		free(segments.ids);
@@ -452,6 +515,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
+	start = enc_profile_start(enable_profile);
 	uint8_t* vp8 = NULL;
 	size_t vp8_size = 0;
 	const int enable_loopfilter = auto_filter || loopfilter_override == 1;
@@ -465,9 +529,10 @@ int main(int argc, char** argv) {
 	                                                 0, 0, 0, 0, 0, bpred && enable_mb_skip,
 	                                                 y_modes, uv_modes, b_modes, lf,
 	                                                 bpred ? token_probs_mode : ENC_VP8_TOKEN_PROBS_DEFAULT,
-	                                                 segmentation, (unsigned)token_partitions, parallel_tokens,
-	                                                 coeffs, coeffs_count, &vp8, &vp8_size);
+	                                                 segmentation, (unsigned)token_partitions, token_schedule,
+	                                                 coeffs, coeffs_count, profile, &vp8, &vp8_size);
 	free(segments.ids);
+	ENC_PROFILE_ADD(profile, assembly_ns, start);
 
 	if (rc != 0 || !vp8 || vp8_size == 0) {
 		write_path_error(in_path, "VP8 bitstream build failed");
@@ -481,6 +546,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
+	start = enc_profile_start(enable_profile);
 	if (enc_webp_write_vp8_file(out_path, vp8, vp8_size) != 0) {
 		write_path_error(out_path, "enc_webp_write_vp8_file failed");
 		free(vp8);
@@ -492,6 +558,8 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+	ENC_PROFILE_ADD(profile, output_ns, start);
+	if (profile) print_profile(profile);
 
 	free(vp8);
 	free(coeffs);

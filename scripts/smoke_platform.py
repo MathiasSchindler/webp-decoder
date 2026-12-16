@@ -108,7 +108,10 @@ def check_commons(cases, decoder, encoder, dwebp):
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
         check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
+        largest = max(cases, key=lambda case: case[2] * case[3])[0]
+        check_token_schedule(png, largest, encoder, scratch)
         check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch)
+        check_i16_neighbours(decoder, encoder, scratch)
     print(f"Commons oracle checks passed: {decode_checks} decoder fixtures, {encode_checks} encoder round trips")
 
 
@@ -216,15 +219,59 @@ def check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
     print(f"Token partition check passed ({png.name}): 1/2/4/8 layouts, oracle and serial/parallel parity")
 
 
+def check_token_schedule(small, large, encoder, scratch):
+    a, b = scratch / "serial.webp", scratch / "scheduled.webp"
+    for png, jobs in ((small, 0), (large, 4)):
+        flags = ("--q", "65", "--mode", "bpred", "--partitions", "8")
+        run(encoder, *flags, png, a)
+        _, profile = run(encoder, "--profile", "--parallel-tokens-auto", *flags, png, b)
+        require(profile.startswith(b"metric,unit,value\n"), "expected CSV encoder profile")
+        require(re.search(rb"(?m)^png_inflate,ns,[1-9]\d*$", profile), "missing PNG inflate timing")
+        require(f"parallel_jobs,count,{jobs}".encode() in profile.splitlines(),
+                f"{png}: expected auto token schedule with {jobs} jobs")
+        require(a.read_bytes() == b.read_bytes(), f"{png}: auto scheduling or profiling changed output bytes")
+    print("Token scheduling check passed: small frame stays serial; four jobs handle a large eight-partition frame")
+
+
 def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
     a, b = scratch / "rdo-trial.webp", scratch / "rdo-trial-repeat.webp"
-    for opts in (("--trellis",), ("--rdo-reuse",)):
+    for opts in (("--trellis",), ("--trellis-i16",), ("--trellis-uv",), ("--rdo-reuse",)):
         run(encoder, "--q", "35", *opts, png, a)
         run(encoder, "--q", "35", *opts, png, b)
         require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")
         compare_oracle(a, width, height, decoder, dwebp, scratch / "trial.ppm", scratch / "trial-ref.ppm",
                        source=png)
     print(f"RDO trials passed ({png.name}): trellis and shortlist reuse match the reference decoder")
+
+
+def check_i16_neighbours(decoder, encoder, scratch):
+    def chunk(kind, data):
+        return (len(data).to_bytes(4, "big") + kind + data +
+                zlib.crc32(kind + data).to_bytes(4, "big"))
+
+    png, webp, yuv = (scratch / name for name in ("flat.png", "flat.webp", "flat.i420"))
+    raw = (b"\x00" + bytes([72]) * (32 * 3)) * 32
+    header = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"\x00\x00\x00\x20" * 2 + b"\x08\x02\x00\x00\x00")
+    fixed = zlib.compressobj(6, zlib.DEFLATED, 15, 8, zlib.Z_FIXED)
+    baseline = None
+    for mode, compressed in (
+        ("dc", zlib.compress(raw)),
+        ("dc", fixed.compress(raw) + fixed.flush()),
+        ("dc", zlib.compress(raw, 0)),
+        ("i16", zlib.compress(raw)),
+        ("bpred-rdo", zlib.compress(raw)),
+    ):
+        png.write_bytes(header + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
+        run(encoder, "--q", "65", "--no-loopfilter", "--mode", mode, png, webp)
+        run(decoder, "-yuv", webp, yuv)
+        luma = yuv.read_bytes()[:32 * 32]
+        require(len(luma) == 32 * 32 and max(luma) - min(luma) <= 1,
+                f"{mode}: flat luma drifted across macroblock boundaries")
+        if mode == "dc":
+            encoded = webp.read_bytes()
+            require(baseline is None or encoded == baseline, "PNG compression mode changed WebP bytes")
+            baseline = encoded
+    print("I16 neighbour check passed for a flat four-macroblock image; PNG block types encode identically")
 
 
 def check_loopfilter(decoder, webp, enabled):

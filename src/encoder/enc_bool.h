@@ -19,7 +19,7 @@ typedef struct EncBoolEncoder {
 } EncBoolEncoder;
 
 void enc_bool_init(EncBoolEncoder* e);
-/* Transfers the buffer to the encoder without allowing growth. */
+/* Borrows the buffer without allowing growth or taking ownership. */
 void enc_bool_init_bounded(EncBoolEncoder* e, uint8_t* buffer, size_t capacity);
 void enc_bool_free(EncBoolEncoder* e);
 

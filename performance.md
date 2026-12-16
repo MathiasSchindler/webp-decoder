@@ -2,6 +2,8 @@
 
 This is the developer guide for build variants, measurement, and past tuning.
 See the [user README](README.md) for basic usage.
+For encoder stage timings and the Commons results, see
+[encoder profiling](encoder.md#encoder-profiling-and-milestone-results).
 
 ## Building and measuring
 

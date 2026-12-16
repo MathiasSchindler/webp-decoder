@@ -201,6 +201,89 @@ pixels and about 6% slower for four-partition `bpred-rdo` at 320/896
 pixels. There is no reliable general speed gain yet, so the encoder
 defaults to one partition and serial writing.
 
+## Encoder profiling and milestone results
+
+```sh
+./build/encoder --profile --q 65 \
+  images/commons/prepared/hong-kong-harbour-night-le1920.png output.webp \
+  2> encoder-profile.csv
+```
+
+The CSV reports nanoseconds and counts for PNG inflate/unfilter, conversion,
+both RDO passes, probability updates, loop-filter selection, token packing,
+workers, and output. Macroblock timings sample about 1 in 128 macroblocks in
+each analysis pass. `sample_*` values are sampled totals, not whole-frame
+times. Some timers nest (for example `png_inflate` within `png`, and
+`token_jobs` within `tokens`); do not sum nested rows.
+
+On native Windows ARM64 at `--q 65`, PNG reading initially accounted for
+87–99% of the measured stage time in four Commons cases. The inflater
+rescanned Huffman lengths and symbols on every symbol lookup. Precomputing
+canonical symbol ranges per tree removed that work. The isolated change
+produced byte-identical WebPs:
+
+| Input and mode | PNG before → after | Sum of top-level stages before → after |
+|---|---:|---:|
+| Baya Weaver 896, default | 1,131 → 23 ms | 1,301 → 198 ms |
+| Hong Kong Harbour 1920, default | 10,039 → 127 ms | 11,126 → 1,218 ms |
+| Pastel Chalks 896, `--trellis` | 2,066 → 40 ms | 2,372 → 353 ms |
+| Pastel Chalks 1920, parallel `bpred` | 9,198 → 179 ms | 9,269 → 250 ms |
+
+With PNG loading no longer dominant in RDO, the two passes on Baya 1920
+took about 353 and 348 ms, versus 132 ms for PNG and 9 ms for tokens.
+The measured B_PRED samples
+attributed roughly 23–24% to DC refinement, 18–27% to coefficient-rate
+estimation, and 19% to forward transform and quantization on Baya 896
+and Harbour 1920. On Chalks 896 with `--trellis`, the trellis accounted
+for about 31% of sampled B_PRED time. These are instrumented hot-path
+estimates, not hardware-counter measurements.
+
+**M20:** Forced parallel writing still assigns one job per partition.
+Auto mode leaves small frames serial and assigns four jobs to 4/8
+partitions at 4,096 macroblocks or more, including the calling thread.
+Both use a parent-owned slab
+with disjoint bounded writer slices. All scheduling variants produced
+exactly the serial bytes. At 1920 pixels, auto with eight partitions
+changed median `bpred` token time from 8.31 to 8.93 ms on Baya,
+27.94 to 22.85 ms on Harbour, and 9.07 to 7.18 ms on Chalks (five paired
+runs). The rule is useful to try, not reliable enough to turn on by default.
+
+**M21:** The shared-AC prototypes matched 300,000 individual transforms
+including signed-16-bit boundaries. The first prototype also reproduced
+every Commons encode exactly, but analysis was slower on several photos.
+The best revised kernel tied three ordinary IDCTs in an isolated ARM64
+benchmark (54.5 vs. 54.3 ms for two million realistic-range triplets,
+including input generation). The original path was retained.
+
+**M22:** Deduplicating candidate levels and sharing cost computations
+across the three entropy contexts preserved all 40,000 tested B_PRED
+coefficient blocks and reduced the native microbenchmark time from 142 to 128
+ms (including call overhead). The separate `--trellis-i16` and
+`--trellis-uv` trials use the selected predictors and keep DC fixed.
+Before comparing them, I16 reconstruction was corrected to insert
+the already-dequantized Y2-derived DC after dequantizing luma AC,
+matching the decoder.
+
+Native Windows ARM64, three Commons photos at 320/896/1920 pixels,
+qualities 35/50/65/80. Decoded with `dwebp`; rate and RGB PSNR deltas
+use interpolation only over the shared metric ranges. Each cell below
+is **matched-SSIM bytes / matched-size RGB PSNR**:
+
+| Change and baseline | 320/896 (6 inputs) | 1920 (3 inputs) |
+|---|---:|---:|
+| I16 fix vs. previous reconstruction | −5.79% / +0.145 dB | −6.53% / +0.176 dB |
+| `--trellis` vs. corrected default | −0.14% / +0.007 dB | −0.08% / +0.005 dB |
+| Add I16 to `--trellis` | +0.003% / +0.0002 dB | +0.018% / −0.0001 dB |
+| Add chroma to `--trellis` | −0.11% / +0.035 dB | −0.07% / +0.021 dB |
+
+The I16 correctness fix is unconditional. The broader trellis trials
+remain opt-in; I16 did not help and the chroma benefit was concentrated
+in Chalks. The 1920-pixel versions test another resolution, not independent
+held-out scenes. At quality 65, median analysis time on 320/896 and 1920
+inputs rose 30% and 33% for basic `--trellis` over the corrected default.
+Over basic trellis, adding I16 cost another 10% and 19%; adding chroma
+cost 7% and 12%, respectively (five interleaved runs per input).
+
 ## Historical baseline and tuning
 
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):
