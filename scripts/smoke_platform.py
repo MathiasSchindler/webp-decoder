@@ -63,7 +63,7 @@ def main():
     suffix = ".exe" if os.name == "nt" else ""
     decoder = (args.build_dir / f"decoder{suffix}").resolve()
     encoder = (args.build_dir / f"encoder{suffix}").resolve()
-    fixture = ROOT / "images" / "generated" / "webp" / "gen_checker_129x129_q90.webp"
+    fixture = ROOT / "images" / "synthetic" / "generated" / "webp" / "gen_checker_129x129_q90.webp"
     width = height = 129
     header = f"P6\n{width} {height}\n255\n".encode("ascii")
     with tempfile.TemporaryDirectory(prefix="webp smoke ") as directory:

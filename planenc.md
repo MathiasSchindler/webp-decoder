@@ -110,8 +110,8 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 
 Use existing data folders:
 
-- `images/png-in/` as encoder input
-- `images/webp/` as *reference* outputs from libwebp (not bit-identical target)
+- `images/synthetic/tiny/png-in/` as encoder input
+- `images/synthetic/tiny/webp/` as *reference* outputs from libwebp (not bit-identical target)
 - Add new folder(s) if needed:
   - `images/webp-enc/` for our encoder outputs
   - `images/metrics/` for PSNR/SSIM manifests
@@ -148,7 +148,7 @@ Implement:
 
 Tests:
 
-- For each `images/png-in/*.png`, decode to RGB and hash bytes
+- For each `images/synthetic/tiny/png-in/*.png`, decode to RGB and hash bytes
 - Gate via `scripts/enc_m00_png_check.sh` (compares against `scripts/enc_m00_png_expected.txt`)
 - Optional: cross-check with a known-good decoder (e.g. `python3 -c` via Pillow if available, or `ffmpeg`)
 
@@ -173,7 +173,7 @@ Implement:
 
 Tests:
 
-- `scripts/enc_m01_webp_container_smoke.sh` (wraps existing `images/webp/*.webp` VP8 payloads and validates with `webpinfo`)
+- `scripts/enc_m01_webp_container_smoke.sh` (wraps existing `images/synthetic/tiny/webp/*.webp` VP8 payloads and validates with `webpinfo`)
 - Size fields match actual file length
 
 ### M2 — VP8 bit writer + boolean entropy encoder (`src/encoder/enc_bool.c`)
@@ -268,9 +268,9 @@ Implement:
 
 Tests:
 
-- `scripts/enc_m05_yuv_check.sh` (hash-gates I420 bytes for `images/png-in/*.png`)
+- `scripts/enc_m05_yuv_check.sh` (hash-gates I420 bytes for `images/synthetic/tiny/png-in/*.png`)
 - Manual spot check:
-  - `make enc_m05_yuvdump && ./build/enc_m05_yuvdump --i420 images/png-in/solid_rgb_16x16_255_000_000.png out.i420`
+  - `make enc_m05_yuvdump && ./build/enc_m05_yuvdump --i420 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.i420`
 
 ### M6 — Intra prediction (DC only) + forward transforms
 
@@ -289,9 +289,9 @@ throwing coeffs away.
 
 Tests:
 
-- `scripts/enc_m06_intra_check.sh` (hash-gates deterministic coefficient dumps for `images/png-in/*.png`)
+- `scripts/enc_m06_intra_check.sh` (hash-gates deterministic coefficient dumps for `images/synthetic/tiny/png-in/*.png`)
 - Manual spot check:
-  - `make enc_m06_intradump && ./build/enc_m06_intradump images/png-in/solid_rgb_16x16_255_000_000.png out.bin`
+  - `make enc_m06_intradump && ./build/enc_m06_intradump images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.bin`
 
 ### M7 — Quantization + `-q` mapping
 
@@ -309,9 +309,9 @@ deterministically, via a manifest of quantized coefficient dumps (no token encod
 
 Tests:
 
-- `scripts/enc_m07_quant_check.sh` (hash-gates quantized coefficient dumps for `images/png-in/*.png` across a small set of q values)
+- `scripts/enc_m07_quant_check.sh` (hash-gates quantized coefficient dumps for `images/synthetic/tiny/png-in/*.png` across a small set of q values)
 - Manual spot check:
-  - `make enc_m07_quantdump && ./build/enc_m07_quantdump --q 75 images/png-in/solid_rgb_16x16_255_000_000.png out.bin`
+  - `make enc_m07_quantdump && ./build/enc_m07_quantdump --q 75 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.bin`
 
 ### M8 — Token encoding for non-zero coeffs
 
@@ -330,13 +330,13 @@ coefficients we encoded.
 
 Tests:
 
-- Round-trip: encode → decode works across a curated subset of `images/png-in/`
+- Round-trip: encode → decode works across a curated subset of `images/synthetic/tiny/png-in/`
 
 Deterministic gate:
 
-- `scripts/enc_m08_tokens_check.sh` (hash-gates VP8 payload bytes for `images/png-in/*.png` across a small set of q values; tool verifies coeff round-trip)
+- `scripts/enc_m08_tokens_check.sh` (hash-gates VP8 payload bytes for `images/synthetic/tiny/png-in/*.png` across a small set of q values; tool verifies coeff round-trip)
 - Manual spot check:
-  - `make enc_m08_tokentest && ./build/enc_m08_tokentest --q 75 images/png-in/solid_rgb_16x16_255_000_000.png out.vp8`
+  - `make enc_m08_tokentest && ./build/enc_m08_tokentest --q 75 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.vp8`
 
 ### M9 — Mode decisions (still simple, deterministic)
 
@@ -358,7 +358,7 @@ Next incremental improvements (later):
 
 Tests:
 
-- Deterministic encode→decode gate over `images/png-in/*.png` and a small quality set.
+- Deterministic encode→decode gate over `images/synthetic/tiny/png-in/*.png` and a small quality set.
   - RGB hash + mode-map hash: `scripts/enc_m09_modeenc_check.sh`
 	- RGB hash + mode-map hash (includes b_modes): `scripts/enc_m09_bpredenc_check.sh`
 - (Future) PSNR/SSIM improves or at least does not regress compared to “always DC_PRED” baseline

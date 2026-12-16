@@ -4,7 +4,7 @@ set -eu
 # Generates a deterministic manifest of decoded RGB bytes for our encoder outputs.
 # For each input and quality, encode -> decode via our decoder -> hash raw RGB.
 # Output format (sorted):
-#   images/png-in/foo.png  q=<quality>  <sha256>
+#   images/synthetic/tiny/png-in/foo.png  q=<quality>  <sha256>
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT_DIR"
@@ -18,7 +18,7 @@ trap 'rm -f "$TMP_WEBP" "$TMP_PNG"' EXIT
 
 {
 	found=0
-	for f in images/png-in/*.png; do
+	for f in images/synthetic/tiny/png-in/*.png; do
 		if [ ! -f "$f" ]; then
 			continue
 		fi
@@ -31,7 +31,7 @@ trap 'rm -f "$TMP_WEBP" "$TMP_PNG"' EXIT
 		done
 	done
 	if [ "$found" -eq 0 ]; then
-		echo "No PNGs found under images/png-in" >&2
+		echo "No PNGs found under images/synthetic/tiny/png-in" >&2
 		exit 1
 	fi
 } | LC_ALL=C sort

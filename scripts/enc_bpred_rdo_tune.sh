@@ -36,7 +36,7 @@ else
 	shopt -s nullglob
 	images=(images/commons/originals/*.jpg)
 	[ "${#images[@]}" -ne 0 ] || die "no Commons originals; run python3 scripts/prepare_commons_corpus.py --fetch-only or pass input files"
-	images+=("images/testimages/png/checker_432x384.png" "images/testimages/png/xygrad_448x400.png")
+	images+=("images/synthetic/legacy/png/checker_432x384.png" "images/synthetic/legacy/png/xygrad_448x400.png")
 fi
 
 run_one() {

@@ -3,7 +3,7 @@ set -eu
 
 # Generates a deterministic manifest of DC intra forward-transform coefficient dumps.
 # Output format (sorted):
-#   images/png-in/foo.png  <sha256>
+#   images/synthetic/tiny/png-in/foo.png  <sha256>
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT_DIR"
@@ -12,7 +12,7 @@ make -s enc_m06_intradump >/dev/null
 
 {
 	found=0
-	for f in images/png-in/*.png; do
+	for f in images/synthetic/tiny/png-in/*.png; do
 		if [ ! -f "$f" ]; then
 			continue
 		fi
@@ -21,7 +21,7 @@ make -s enc_m06_intradump >/dev/null
 		printf '%s  %s\n' "$f" "$h"
 	done
 	if [ "$found" -eq 0 ]; then
-		echo "No PNGs found under images/png-in" >&2
+		echo "No PNGs found under images/synthetic/tiny/png-in" >&2
 		exit 1
 	fi
 } | LC_ALL=C sort

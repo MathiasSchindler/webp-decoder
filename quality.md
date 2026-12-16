@@ -97,7 +97,7 @@ psnr_rgb=<val> psnr_r=<val> psnr_g=<val> psnr_b=<val>
 ### Script gate design
 
 `enc_quality_check.sh`:
-- Corpus: `images/png-in/*.png`; the manifest uses `--q 75 --mode bpred`.
+- Corpus: `images/synthetic/tiny/png-in/*.png`; the manifest uses `--q 75 --mode bpred`.
 - For each input PNG:
   1) Encode to WebP using `./build/encoder --q <Q> --mode <MODE>`.
   2) Decode WebP to PPM via `dwebp -ppm`.

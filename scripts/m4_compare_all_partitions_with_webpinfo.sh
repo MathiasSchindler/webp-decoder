@@ -38,9 +38,9 @@ check_glob() {
   done
 }
 
-check_glob "images/webp/*.webp"
-check_glob "images/testimages/webp/*.webp"
-check_glob "images/generated/webp/*.webp"
+check_glob "images/synthetic/tiny/webp/*.webp"
+check_glob "images/synthetic/legacy/webp/*.webp"
+check_glob "images/synthetic/generated/webp/*.webp"
 check_glob "images/commons/*.webp"
 check_glob "images/commons/generated-webp/*.webp"
 check_glob "images/examples/*.webp"

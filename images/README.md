@@ -1,11 +1,21 @@
 # Test image corpus
 
-The checked-in synthetic fixtures (including checkerboards, solids, gradients,
-and macroblock-boundary patterns) are for offline regression tests. The
-optional photo corpus is generated locally: this repository does not ship its
-originals or derivatives. The legacy `firework`, `reverend`, and `whale`
-PNG/WebP pairs were also removed. The provenance of the remaining legacy
-fixtures has not been audited here.
+## Checked-in regression fixtures
+
+The offline fixtures live under [synthetic/](synthetic/):
+
+| Group | Contents |
+|---|---|
+| `tiny/` | 16×16 encoder PNG inputs and the paired WebPs and reference PNGs used by the decoder gates |
+| `generated/webp/` | Deterministic patterns at sizes that exercise macroblock boundaries |
+| `legacy/` | Older PNG/WebP fixture pairs retained for regression coverage; their provenance has not been audited |
+
+[`m5_generate_more_testimages.sh`](../scripts/m5_generate_more_testimages.sh)
+recreates the generated WebPs with `cwebp`. The PPM inputs are deterministic
+and generated temporarily, so they are not checked in.
+
+The optional photo corpus below is separate: this repository does not ship
+its originals or derivatives.
 
 ## Recreate the Wikimedia Commons corpus
 

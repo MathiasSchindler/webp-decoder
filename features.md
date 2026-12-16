@@ -56,7 +56,7 @@ Implementation steps
 
 Testing
 
-- Add synthetic images under `images/png-in/` (tiny, stable):
+- Add synthetic images under `images/synthetic/tiny/png-in/` (tiny, stable):
   - fully opaque RGBA
   - fully transparent RGBA
   - mixed alpha edges

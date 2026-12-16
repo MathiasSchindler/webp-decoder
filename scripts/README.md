@@ -30,8 +30,8 @@ make test
 This invokes `scripts/run_all.sh`.
 
 The decoder WebP corpus used by the later byte-exact gates is:
-`images/webp/*.webp`, `images/testimages/webp/*.webp`,
-`images/generated/webp/*.webp`, `images/commons/*.webp`,
+`images/synthetic/tiny/webp/*.webp`, `images/synthetic/legacy/webp/*.webp`,
+`images/synthetic/generated/webp/*.webp`, `images/commons/*.webp`,
 `images/commons/generated-webp/*.webp`, and `images/examples/*.webp`.
 The Commons and examples directories are optional local inputs; ordinary
 regression runs do not download anything. See the [Commons recipe](../images/README.md)
@@ -68,19 +68,19 @@ scripts/decoder_quality_parity_report.py
 ## Milestone 1 (container parsing)
 
 - `m1_compare_info_with_webpinfo.sh`
-  - Runs `./build/decoder -info` and `../../libwebp/examples/webpinfo` over all `images/webp/*.webp`.
+  - Runs `./build/decoder -info` and `../../libwebp/examples/webpinfo` over all `images/synthetic/tiny/webp/*.webp`.
   - Compares:
     - RIFF total file size
     - `VP8 ` chunk offset and length (in `webpinfo` convention)
 
 - `m1_verify_png_out_matches_dwebp.sh`
-  - Validates the repo’s `images/png-out/*.png` are exactly what the oracle decoder produces.
-  - For each `images/webp/*.webp`, decodes to a temp PNG via `dwebp` and compares `sha256sum` against the matching file in `images/png-out/`.
+  - Validates the repo’s `images/synthetic/tiny/png-out/*.png` are exactly what the oracle decoder produces.
+  - For each `images/synthetic/tiny/webp/*.webp`, decodes to a temp PNG via `dwebp` and compares `sha256sum` against the matching file in `images/synthetic/tiny/png-out/`.
 
 ## Milestone 2 (VP8 key-frame header)
 
 - `m2_compare_vp8hdr_with_webpinfo.sh`
-  - Compares the VP8 key-frame header fields printed by `./build/decoder -info` against `webpinfo -bitstream_info` for all `images/webp/*.webp`.
+  - Compares the VP8 key-frame header fields printed by `./build/decoder -info` against `webpinfo -bitstream_info` for all `images/synthetic/tiny/webp/*.webp`.
   - Checks: Key frame / Profile / Display / Part. 0 length / Width+Height + X/Y scale.
 
 ## Milestone 3 (VP8 basic frame header)
@@ -114,10 +114,8 @@ scripts/decoder_quality_parity_report.py
     - top files by `Coeff abs max` and `Coeff nonzero`
 
 - `m5_generate_more_testimages.sh`
-  - Generates additional deterministic test images (PPM) and encodes them to WebP via `cwebp`.
-  - Outputs:
-    - `images/generated/ppm/*.ppm`
-    - `images/generated/webp/*.webp`
+  - Generates deterministic temporary PPMs and encodes them to
+    `images/synthetic/generated/webp/*.webp` via `cwebp`.
   - Intended to broaden coverage around macroblock edges and to help investigate token-partition overread behavior.
 
 ## Milestone 6 (inverse transforms + intra prediction → YUV)
@@ -149,7 +147,7 @@ These scripts gate the incremental encoder work described in [planenc.md](../pla
 
 - `enc_m09_dcenc_check.sh`
   - Baseline: DC_PRED (Y+UV) with in-loop reconstruction.
-  - Gates decoded RGB hashes for `images/png-in/*.png` across a small quality set.
+  - Gates decoded RGB hashes for `images/synthetic/tiny/png-in/*.png` across a small quality set.
 
 - `enc_m09_modeenc_check.sh`
   - Adds per-macroblock I16 (luma) + UV (chroma) mode selection among DC/V/H/TM using SAD.
@@ -165,10 +163,10 @@ These scripts gate the incremental encoder work described in [planenc.md](../pla
 ### Encoder quality guardrails
 
 - `enc_quality_check.sh`
-  - PSNR/SSIM regression guardrail on `images/png-in/*.png`.
+  - PSNR/SSIM regression guardrail on `images/synthetic/tiny/png-in/*.png`.
   - Supports baseline refresh via `--update`.
 
 - `enc_butteraugli_check.sh`
-  - Butteraugli + output-size regression guardrail on `images/png-in/*.png` using `butteraugli_nolibc_png`.
+  - Butteraugli + output-size regression guardrail on `images/synthetic/tiny/png-in/*.png` using `butteraugli_nolibc_png`.
   - Encodes with a fixed profile (`--q 75 --mode bpred-rdo --loopfilter --token-probs adaptive`).
   - Supports baseline refresh via `--update`.

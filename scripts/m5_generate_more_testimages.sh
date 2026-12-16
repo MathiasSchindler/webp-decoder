@@ -9,12 +9,17 @@ require_libwebp_cwebp
 require_libwebp_dwebp
 require_libwebp_webpinfo
 
-:
-
-mkdir -p images/generated/ppm images/generated/webp
+out_dir="images/synthetic/generated/webp"
+mkdir -p "$out_dir"
+tmp_dir="$(mk_artifact_tmpdir)"
+cleanup() {
+  rm -f -- "$tmp_dir/gen_ppm" "$tmp_dir/input.ppm"
+  rmdir -- "$tmp_dir"
+}
+trap cleanup EXIT
 
 # Build the tiny PPM generator.
-cc -std=c11 -O2 -Wall -Wextra -Wpedantic tools/gen_ppm.c -o build/gen_ppm
+cc -std=c11 -O2 -Wall -Wextra -Wpedantic tools/gen_ppm.c -o "$tmp_dir/gen_ppm"
 
 # Generate a small, diverse set of PPMs.
 # We focus on sizes that change macroblock layout and edge prediction behavior.
@@ -32,13 +37,13 @@ for pat in "${patterns[@]}"; do
     read -r w h <<<"$sz"
     for q in 10 50 90 100; do
       name="gen_${pat}_${w}x${h}_q${q}"
-      ppm="images/generated/ppm/${name}.ppm"
-      webp="images/generated/webp/${name}.webp"
+      ppm="$tmp_dir/input.ppm"
+      webp="$out_dir/${name}.webp"
 
       # Use a deterministic seed per file.
       seed=$(( (w * 1000003 + h * 9176 + q * 101 + i * 7) & 0xffffffff ))
 
-      ./build/gen_ppm "$pat" "$w" "$h" "$ppm" "$seed"
+      "$tmp_dir/gen_ppm" "$pat" "$w" "$h" "$ppm" "$seed"
 
       # Keyframe-only, no alpha.
       "$CWEBP" -quiet -q "$q" "$ppm" -o "$webp"
@@ -52,7 +57,7 @@ for pat in "${patterns[@]}"; do
 
 done
 
-echo "OK: generated $(ls -1 images/generated/webp/*.webp | wc -l) WebPs under images/generated/webp/"
+echo "OK: generated $(ls -1 "$out_dir"/*.webp | wc -l) WebPs under $out_dir/"
 
 echo
 

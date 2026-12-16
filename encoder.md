@@ -574,7 +574,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
       - [src/encoder/enc_recon.c](src/encoder/enc_recon.c) (new `enc_vp8_encode_bpred_uv_rdo_inloop()`)
       - [src/encoder_main.c](src/encoder_main.c) (new `--mode bpred-rdo`)
       - [src/encoder/enc_recon.h](src/encoder/enc_recon.h) (new entrypoint)
-   - Quick spot-check at q=75 on a few `images/png-in/*` (baseline `bpred` vs `bpred-rdo`):
+   - Quick spot-check at q=75 on a few `images/synthetic/tiny/png-in/*` (baseline `bpred` vs `bpred-rdo`):
       - blockcheck2_16x16_255_000_000_000_255_000.png: PSNR_RGB 7.58 → 10.50, SSIM_Y 0.386 → 0.998
       - checker_16x16_017_034_051_254_253_252.png:     PSNR_RGB 31.65 → 33.56, SSIM_Y 0.99951 → 0.99993
       - hgrad_16x16_255_000_000_000_255_000.png:       PSNR_RGB 36.69 → 37.43, SSIM_Y 0.99282 → 0.99669

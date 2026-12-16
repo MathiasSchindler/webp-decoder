@@ -28,9 +28,9 @@ fi
 
 shopt -s nullglob
 files=(
-  images/webp/*.webp
-  images/testimages/webp/*.webp
-  images/generated/webp/*.webp
+  images/synthetic/tiny/webp/*.webp
+  images/synthetic/legacy/webp/*.webp
+  images/synthetic/generated/webp/*.webp
   images/commons/*.webp
   images/commons/generated-webp/*.webp
   images/examples/*.webp

@@ -30,9 +30,9 @@ scan_glob() {
   done
 }
 
-scan_glob "images/webp/*.webp"
-scan_glob "images/testimages/webp/*.webp"
-scan_glob "images/generated/webp/*.webp"
+scan_glob "images/synthetic/tiny/webp/*.webp"
+scan_glob "images/synthetic/legacy/webp/*.webp"
+scan_glob "images/synthetic/generated/webp/*.webp"
 scan_glob "images/commons/*.webp"
 scan_glob "images/commons/generated-webp/*.webp"
 scan_glob "images/examples/*.webp"

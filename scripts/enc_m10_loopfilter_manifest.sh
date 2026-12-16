@@ -17,9 +17,9 @@ make -s all enc_m09_dcenc >/dev/null
 
 # Keep the gate fast: pick a single deterministic input.
 # Loopfilter params depend only on qindex, so this still validates the header wiring.
-IN_PNG=$(ls images/png-in/*.png 2>/dev/null | LC_ALL=C sort | head -n 1 || true)
+IN_PNG=$(ls images/synthetic/tiny/png-in/*.png 2>/dev/null | LC_ALL=C sort | head -n 1 || true)
 if [ -z "$IN_PNG" ] || [ ! -f "$IN_PNG" ]; then
-	echo "error: no PNGs found under images/png-in" >&2
+	echo "error: no PNGs found under images/synthetic/tiny/png-in" >&2
 	exit 2
 fi
 

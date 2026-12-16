@@ -16,7 +16,7 @@ trap cleanup EXIT
 count=0
 fail=0
 
-for in_webp in images/webp/*.webp; do
+for in_webp in images/synthetic/tiny/webp/*.webp; do
 	[ -e "$in_webp" ] || continue
 	count=$((count+1))
 
@@ -47,7 +47,7 @@ for in_webp in images/webp/*.webp; do
 done
 
 if [ "$count" -eq 0 ]; then
-	echo "error: no files matched images/webp/*.webp" >&2
+	echo "error: no files matched images/synthetic/tiny/webp/*.webp" >&2
 	exit 2
 fi
 

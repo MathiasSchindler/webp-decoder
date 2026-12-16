@@ -14,12 +14,12 @@ trap cleanup EXIT
 fail=0
 count=0
 
-for f in images/webp/*.webp; do
+for f in images/synthetic/tiny/webp/*.webp; do
   [ -e "$f" ] || continue
   count=$((count+1))
 
   base=$(basename "$f" .webp)
-  expected="images/png-out/${base}.png"
+  expected="images/synthetic/tiny/png-out/${base}.png"
   out_png="$tmp_dir/${base}.png"
 
   if [ ! -f "$expected" ]; then
@@ -43,7 +43,7 @@ for f in images/webp/*.webp; do
 done
 
 if [ "$count" -eq 0 ]; then
-  echo "error: no files matched images/webp/*.webp" >&2
+  echo "error: no files matched images/synthetic/tiny/webp/*.webp" >&2
   exit 2
 fi
 
