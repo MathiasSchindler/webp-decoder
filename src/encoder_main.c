@@ -47,6 +47,9 @@ static void usage(const char* argv0) {
 	                 "  --bpred-rdo-qscale-uv-dc N  Tune bpred-rdo: scale UV DC quant step percent (default 100)\n"
 	                 "  --bpred-rdo-qscale-uv-ac N  Tune bpred-rdo: scale UV AC quant step percent (default 130)\n"
 	                 "  --bpred-rdo-satd-prune-k N  Tune bpred-rdo: keep best N 4x4 modes by SATD before full eval (default 0=off)\n");
+	fmt_write_str(OS_STDERR, "  --trellis            Optimize selected B_PRED luma AC coefficients (dry-run only)\n");
+	fmt_write_str(OS_STDERR, "  --rdo-reuse          Shortlist second-pass modes using first-pass decisions\n");
+	fmt_write_str(OS_STDERR, "  --parallel-tokens    Write 2, 4, or 8 token partitions in parallel\n");
 }
 
 static void write_path_error(const char* path, const char* msg) {
@@ -91,6 +94,7 @@ static int parse_mode(const char* s, EncMode* out) {
 int main(int argc, char** argv) {
 	int quality = 75;
 	int token_partitions = 1;
+	int parallel_tokens = 0;
 	int loopfilter_override = -1;
 	int enable_mb_skip = 0;
 	int enable_segmentation = 0;
@@ -107,6 +111,8 @@ int main(int argc, char** argv) {
 	int bpred_rdo_qscale_uv_dc_pct = 100;
 	int bpred_rdo_qscale_uv_ac_pct = 130;
 	int bpred_rdo_satd_prune_k = 0;
+	int ac_trellis = 0;
+	int reuse_modes = 0;
 
 	int argi = 1;
 	while (argi < argc) {
@@ -133,6 +139,11 @@ int main(int argc, char** argv) {
 				return 2;
 			}
 			argi += 2;
+			continue;
+		}
+		if (strcmp(argv[argi], "--parallel-tokens") == 0) {
+			parallel_tokens = 1;
+			argi++;
 			continue;
 		}
 		if (strcmp(argv[argi], "--loopfilter") == 0 || strcmp(argv[argi], "--lf") == 0) {
@@ -288,6 +299,16 @@ int main(int argc, char** argv) {
 			argi += 2;
 			continue;
 		}
+		if (strcmp(argv[argi], "--trellis") == 0) {
+			ac_trellis = 1;
+			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--rdo-reuse") == 0) {
+			reuse_modes = 1;
+			argi++;
+			continue;
+		}
 		break;
 	}
 
@@ -295,8 +316,21 @@ int main(int argc, char** argv) {
 		usage(argv[0]);
 		return 2;
 	}
+	if (parallel_tokens && token_partitions == 1) {
+		fmt_write_str(OS_STDERR, "error: --parallel-tokens requires --partitions 2, 4, or 8\n");
+		return 2;
+	}
 	if (enable_segmentation && mode != ENC_MODE_BPRED_RDO) {
 		fmt_write_str(OS_STDERR, "error: --segmentation requires --mode bpred-rdo\n");
+		return 2;
+	}
+	if (ac_trellis && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode != 2)) {
+		fmt_write_str(OS_STDERR, "error: --trellis requires bpred-rdo with dry-run rate estimation\n");
+		return 2;
+	}
+	if (reuse_modes && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode == 0 ||
+	                    token_probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT)) {
+		fmt_write_str(OS_STDERR, "error: --rdo-reuse requires an adaptive bpred-rdo second pass\n");
 		return 2;
 	}
 	const int auto_filter = loopfilter_override == 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
@@ -376,6 +410,8 @@ int main(int argc, char** argv) {
 		tuning.qscale_uv_dc_pct = (uint32_t)bpred_rdo_qscale_uv_dc_pct;
 		tuning.qscale_uv_ac_pct = (uint32_t)bpred_rdo_qscale_uv_ac_pct;
 		tuning.satd_prune_k = (uint32_t)bpred_rdo_satd_prune_k;
+		tuning.ac_trellis = (uint32_t)ac_trellis;
+		tuning.reuse_modes = (uint32_t)reuse_modes;
 		rc = enc_vp8_encode_bpred_uv_rdo_inloop(&yuv,
 		                                       quality,
 						       token_probs_mode,
@@ -429,7 +465,7 @@ int main(int argc, char** argv) {
 	                                                 0, 0, 0, 0, 0, bpred && enable_mb_skip,
 	                                                 y_modes, uv_modes, b_modes, lf,
 	                                                 bpred ? token_probs_mode : ENC_VP8_TOKEN_PROBS_DEFAULT,
-	                                                 segmentation, (unsigned)token_partitions,
+	                                                 segmentation, (unsigned)token_partitions, parallel_tokens,
 	                                                 coeffs, coeffs_count, &vp8, &vp8_size);
 	free(segments.ids);
 

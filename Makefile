@@ -375,7 +375,8 @@ NOLIBC_SHARED := $(CODEC_SHARED) $(POSIX_OS) src/platform/nolibc.c \
 	src/platform/linux/x86_64/syscall_glue.c src/platform/linux/x86_64/start.S
 NOLIBC_DECODER_SRC := $(SRC) $(NOLIBC_SHARED) src/platform/linux/worker.c \
 	src/arch/x86_64/vp8_loopfilter_x86.c src/arch/x86_64/vp8_yuv_rgb_x86.c
-NOLIBC_ENCODER_SRC := $(ENCODER_SRC) $(NOLIBC_SHARED)
+NOLIBC_ENCODER_SRC := $(ENCODER_SRC) $(NOLIBC_SHARED) \
+	src/platform/linux/parallel.c src/arch/x86_64/linux_thread.S
 CODEC_HEADERS := $(wildcard src/*/*.h src/arch/x86_64/*.h)
 
 NOLIBC_LTO := -flto
@@ -405,7 +406,7 @@ $(BIN): $(NOLIBC_DECODER_SRC) $(CODEC_HEADERS) $(CODEC_SOURCES) Makefile
 
 $(ENCODER): $(NOLIBC_ENCODER_SRC) $(CODEC_HEADERS) $(CODEC_SOURCES) Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(NOLIBC_CFLAGS) $(NOLIBC_ENCODER_OPT_FLAGS) -o $@ $(NOLIBC_ENCODER_SRC) $(NOLIBC_LDFLAGS) -lgcc
+	$(CC) $(NOLIBC_CFLAGS) -DWEBP_HAVE_PARALLEL_TOKENS $(NOLIBC_ENCODER_OPT_FLAGS) -o $@ $(NOLIBC_ENCODER_SRC) $(NOLIBC_LDFLAGS) -lgcc
 
 clean:
 	rm -rf $(BUILD_DIR) decoder encoder decoder_nolibc encoder_nolibc

@@ -88,10 +88,11 @@ adaptively, and adding segment-level filter adjustments, are still open.
 ## F3 — Multiple token partitions
 
 The encoder and decoder support 1, 2, 4, and 8 token partitions. The
-encoder defaults to one. The Commons tests compare all four layouts
-against `dwebp` and the streaming decoder and check that malformed sizes
-are rejected. Independent partition writing is a building block for
-parallel encoding, not an automatic speedup; see [M19](planenc.md#m19--parallel-token-writing).
+encoder defaults to one and writes serially unless `--parallel-tokens`
+is set. The Commons tests compare both writers byte for byte, verify
+pixels against `dwebp`, and reject malformed partition sizes. The
+[encoder measurements](encoder.md) explain why parallel writing remains
+opt-in.
 
 ---
 

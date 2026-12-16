@@ -66,7 +66,11 @@ Current CLI:
 - `./build/encoder <in.png> <out.webp>` encodes lossy VP8 (defaults: `--q 75`, `--mode bpred-rdo`)
 - `./build/encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
 - `--partitions 1|2|4|8` selects the number of VP8 token partitions.
-  One is the default; the writer is serial at every setting.
+  One is the default. `--parallel-tokens` opts into parallel writing for
+  2, 4, or 8 partitions.
+- `--trellis` is an experimental guarded luma AC trellis for dry-run
+  `bpred-rdo`. `--rdo-reuse` is an opt-in shortlist for the adaptive
+  second RDO pass.
 - `--bpred-rdo-signal entropy` estimates 4×4 mode signaling from the
   actual above and left VP8 modes. The default remains `proxy`.
 - `--loopfilter-auto` selects a deblocking level from reconstructed edges
@@ -102,13 +106,14 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
 | 15 | Lossless (`VP8L`) | Not started | (new module) |
 | 16 | Hardening/fuzzing | Not started | cross-cutting |
-| 17 | Coefficient trellis quantization | Proposed | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
-| 18 | Faster RDO candidate search | Proposed | `src/encoder/enc_recon.c` |
-| 19 | Parallel token writing | Proposed | `src/encoder/enc_vp8_tokens.c`, `src/platform/` |
+| 20 | Lower-cost parallel token scheduling | Proposed | `src/encoder/enc_vp8_tokens.c`, `src/platform/` |
+| 21 | Reuse inverse-transform work in DC refinement | Proposed | `src/encoder/enc_recon.c`, `src/vp8/` |
+| 22 | Broader, cheaper coefficient trellis | Proposed | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
-The Commons suite includes a round trip for every partition count, and
-[encoder.md](encoder.md) records the mode-cost and partition measurements.
+The Commons suite checks trellis, shortlist reuse, and serial/parallel
+bytes for each supported parallel partition count. [encoder.md](encoder.md)
+records the measurements for the completed M17, M18, and M19.
 
 ## Test data layout (repo contract)
 
@@ -176,28 +181,26 @@ Goal: make the encoder safe and deterministic.
 - Add fuzz-ish tests for PNG loader
 - Ensure encoder never writes malformed containers on invalid input
 
-### M17 — Coefficient trellis quantization
+### M20 — Lower-cost parallel token scheduling
 
-Try zero and nearby levels for AC coefficients, using the active VP8
-token probabilities and decoder-equivalent reconstruction. Start with
-the lowest-rate photo encodes. Keep the change only if it saves bytes
-at matched SSIM without a meaningful RGB PSNR loss on held-out photos;
-report the encoding-time cost separately.
+Measure when thread startup and preparation outweigh parallel token work.
+Reuse row-context and size information where possible, and test a
+workload-based admission rule before enabling concurrency automatically.
+Keep serial and parallel bytes identical across worker counts.
 
-### M18 — Faster RDO candidate search
+### M21 — Reuse inverse-transform work in DC refinement
 
-Measure candidate pruning and reuse of the first adaptive pass's mode
-decisions. Use cheap ranking to shortlist candidates, then full RDO for
-the finalists. Compare native encode time and rate–distortion at small
-output sizes before changing the default search.
+The three DC trials share the same AC coefficients. Investigate sharing
+the AC part of the inverse transform without changing VP8 integer
+rounding. Verify byte-identical encodes, then measure end-to-end RDO time
+on both native targets before keeping the optimization.
 
-### M19 — Parallel token writing
+### M22 — Broader, cheaper coefficient trellis
 
-Precompute the incoming coefficient contexts for each row in raster
-order, then encode disjoint token partitions in parallel. Preserve the
-serial byte stream for every partition count and compare end-to-end
-encoding time, not just token-writing time. Do not change the default
-partition count without a demonstrated benefit.
+The guarded B_PRED luma trellis is opt-in. Test pruning its search and
+extending it to I16 and chroma on separate trials. Require a larger
+matched-SSIM size gain than the current luma-only path, without meaningful
+RGB PSNR losses or an excessive encode-time cost on held-out photos.
 
 ---
 

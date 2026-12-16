@@ -3,6 +3,9 @@
 #include "enc_bool.h"
 #include "enc_pad.h"
 #include "../vp8/vp8_partitions.h"
+#ifdef WEBP_HAVE_PARALLEL_TOKENS
+#include "../platform/parallel.h"
+#endif
 
 #include <errno.h>
 #include <stdlib.h>
@@ -354,6 +357,73 @@ static uint32_t cost_write_coeff_token_q8(const uint8_t probs[num_dct_tokens - 1
 		cost += cost_bool_put_q8(probs[i], (path.right >> i) & 1);
 	}
 	return cost;
+}
+
+static uint64_t trellis_error(int16_t original, int level, int step) {
+	const int64_t error = (int)original - (int16_t)(level * step);
+	return (uint64_t)(error * error) * 512u;
+}
+
+void enc_vp8_trellis_bpred_ac(int16_t block[16], const int16_t original[16], int ac_step,
+                             uint8_t left_has, uint8_t above_has, uint32_t lambda,
+                             const uint8_t coeff_probs_override[4][8][3][11]) {
+	const uint8_t (*plane)[3][num_dct_tokens - 1] =
+		coeff_probs_override ? coeff_probs_override[3] : default_coeff_probs[3];
+	uint64_t cost[17][3] = {{0}};
+	uint64_t zero_tail = 0;
+	int16_t choice[16][3];
+	uint8_t end[16][3];
+
+	for (int pos = 15; pos >= 0; pos--) {
+		const int i = zigzag[pos];
+		const int base = block[i];
+		if (base < -2114 || base > 2114) return;
+		const int sign = original[i] < 0 ? -1 : 1;
+		const int levels[4] = {base, 0, base == 0 ? sign : base - sign, base == 0 ? sign : base + sign};
+		zero_tail += pos ? trellis_error(original[i], 0, ac_step) : 0;
+		for (int ctx = 0; ctx < 3; ctx++) {
+			const uint8_t* probs = plane[coeff_bands[pos]][ctx];
+			const int previous_zero = pos != 0 && ctx == 0;
+			uint64_t best = UINT64_MAX;
+			choice[pos][ctx] = 0;
+			end[pos][ctx] = 0;
+			if (!previous_zero && (pos != 0 || base == 0)) {
+				best = zero_tail + (uint64_t)lambda * cost_bool_put_q8(probs[0], 0);
+				end[pos][ctx] = 1;
+			}
+			for (int j = 0; j < (pos == 0 ? 1 : 4); j++) {
+				const int level = levels[j];
+				const int mag = level < 0 ? -level : level;
+				if ((pos == 15 && !mag) || mag > 2114) continue;
+				uint32_t extra = 0;
+				const uint8_t* extra_probs = NULL;
+				const dct_token tok = token_for_abs(mag, &extra, &extra_probs);
+				uint32_t bits = cost_write_coeff_token_q8(probs, previous_zero, tok);
+				if (extra_probs) bits += cost_write_extra_q8(extra_probs, extra);
+				if (mag) bits += 256u;
+				const unsigned next = mag == 0 ? 0u : mag == 1 ? 1u : 2u;
+				const uint64_t score = (pos ? trellis_error(original[i], level, ac_step) : 0u) +
+				                       (uint64_t)lambda * bits + cost[pos + 1][next];
+				if (score < best) {
+					best = score;
+					end[pos][ctx] = 0;
+					choice[pos][ctx] = (int16_t)level;
+				}
+			}
+			cost[pos][ctx] = best;
+		}
+	}
+
+	unsigned ctx = (unsigned)left_has + above_has;
+	for (int pos = 0; pos < 16; pos++) {
+		if (end[pos][ctx]) {
+			for (; pos < 16; pos++) block[zigzag[pos]] = 0;
+			break;
+		}
+		const int level = choice[pos][ctx];
+		block[zigzag[pos]] = (int16_t)level;
+		ctx = level == 0 ? 0u : (level == 1 || level == -1) ? 1u : 2u;
+	}
 }
 
 static uint32_t cost_block_q8(const uint8_t coeff_probs_plane[8][3][num_dct_tokens - 1],
@@ -947,134 +1017,208 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 	free(above_bmodes);
 }
 
-static int enc_tokens_for_grid(EncBoolEncoder* writers,
-							unsigned token_partitions,
-							uint32_t mb_cols,
-							uint32_t mb_rows,
-							const uint8_t* y_modes,
-						const int16_t* coeffs,
-					const uint8_t coeff_probs_override[4][8][3][num_dct_tokens - 1],
-					const uint8_t* mb_skip_coeff) {
-	const uint8_t (*coeff_probs)[8][3][num_dct_tokens - 1] = coeff_probs_override ? coeff_probs_override : default_coeff_probs;
-	uint8_t* above_y = (uint8_t*)calloc((size_t)mb_cols * 4u, 1);
-	uint8_t* above_u = (uint8_t*)calloc((size_t)mb_cols * 2u, 1);
-	uint8_t* above_v = (uint8_t*)calloc((size_t)mb_cols * 2u, 1);
-	uint8_t* above_y2 = (uint8_t*)calloc((size_t)mb_cols, 1);
-	uint8_t left_y[4] = {0, 0, 0, 0};
-	uint8_t left_u[2] = {0, 0};
-	uint8_t left_v[2] = {0, 0};
+static void enc_token_row(EncBoolEncoder* e, uint32_t mb_r, uint32_t mb_cols,
+                          const uint8_t* y_modes, const int16_t* coeffs,
+                          const uint8_t coeff_probs[4][8][3][num_dct_tokens - 1],
+                          const uint8_t* mb_skip_coeff, uint8_t* above) {
+	uint8_t* above_y = above;
+	uint8_t* above_u = above + 4u * mb_cols;
+	uint8_t* above_v = above + 6u * mb_cols;
+	uint8_t* above_y2 = above + 8u * mb_cols;
+	uint8_t left_y[4] = {0};
+	uint8_t left_u[2] = {0};
+	uint8_t left_v[2] = {0};
 	uint8_t left_y2_flag = 0;
+	const size_t coeffs_per_mb = 16 + (16 * 16) + (4 * 16) + (4 * 16);
+	for (uint32_t mb_c = 0; mb_c < mb_cols; mb_c++) {
+		const size_t mb_index = (size_t)mb_r * (size_t)mb_cols + (size_t)mb_c;
+		const int16_t* mb = coeffs + mb_index * coeffs_per_mb;
 
-	if (!above_y || !above_u || !above_v || !above_y2) {
-		free(above_y);
-		free(above_u);
-		free(above_v);
-		free(above_y2);
+		int ymode = y_modes ? (int)y_modes[mb_index] : 0;
+		int has_y2 = (ymode != (int)VP8_B_PRED);
+
+		if (mb_skip_coeff && mb_skip_coeff[mb_index]) {
+				// Skipped macroblocks have no coded residual; reset per-block contexts to all-zero.
+				// For Y2, only reset when this MB would have a Y2 block (i.e. not B_PRED).
+				if (has_y2) {
+					above_y2[mb_c] = 0;
+					left_y2_flag = 0;
+				}
+				for (int cc = 0; cc < 4; cc++) above_y[mb_c * 4u + (uint32_t)cc] = 0;
+				for (int rr = 0; rr < 4; rr++) left_y[rr] = 0;
+				for (int cc = 0; cc < 2; cc++) above_u[mb_c * 2u + (uint32_t)cc] = 0;
+				for (int rr = 0; rr < 2; rr++) left_u[rr] = 0;
+				for (int cc = 0; cc < 2; cc++) above_v[mb_c * 2u + (uint32_t)cc] = 0;
+				for (int rr = 0; rr < 2; rr++) left_v[rr] = 0;
+				continue;
+		}
+
+		// Y2
+		if (has_y2) {
+			uint8_t left_has = left_y2_flag;
+			uint8_t above_has = above_y2[mb_c];
+			int has = enc_block(e, coeff_probs[1], 0, left_has, above_has, mb);
+			above_y2[mb_c] = (uint8_t)has;
+			left_y2_flag = (uint8_t)has;
+		} else {
+			// With no Y2 coded (B_PRED), do not update Y2 contexts.
+			// Per RFC 6386, the Y2 neighbor context for a later MB with Y2 is taken from the
+			// most recent MB in the same row/column that had a Y2 block.
+		}
+
+		// Y blocks.
+		uint8_t y_has[4][4];
+		for (int rr = 0; rr < 4; rr++) for (int cc = 0; cc < 4; cc++) y_has[rr][cc] = 0;
+
+		const int y_plane = has_y2 ? 0 : 3;
+		const int first_coeff = has_y2 ? 1 : 0;
+
+		const int16_t* y = mb + 16;
+		for (int rr = 0; rr < 4; rr++) {
+			for (int cc = 0; cc < 4; cc++) {
+				uint8_t left_has = (cc == 0) ? left_y[rr] : y_has[rr][cc - 1];
+				uint8_t above_has = (rr == 0) ? above_y[mb_c * 4u + (uint32_t)cc] : y_has[rr - 1][cc];
+				int has = enc_block(e, coeff_probs[y_plane], first_coeff, left_has, above_has, y + (rr * 4 + cc) * 16);
+				y_has[rr][cc] = (uint8_t)has;
+			}
+		}
+		for (int cc = 0; cc < 4; cc++) above_y[mb_c * 4u + (uint32_t)cc] = y_has[3][cc];
+		for (int rr = 0; rr < 4; rr++) left_y[rr] = y_has[rr][3];
+
+		// U blocks (2x2)
+		uint8_t u_has[2][2] = {{0, 0}, {0, 0}};
+		const int16_t* u = y + (16 * 16);
+		for (int rr = 0; rr < 2; rr++) {
+			for (int cc = 0; cc < 2; cc++) {
+				uint8_t left_has = (cc == 0) ? left_u[rr] : u_has[rr][cc - 1];
+				uint8_t above_has = (rr == 0) ? above_u[mb_c * 2u + (uint32_t)cc] : u_has[rr - 1][cc];
+				int has = enc_block(e, coeff_probs[2], 0, left_has, above_has, u + (rr * 2 + cc) * 16);
+				u_has[rr][cc] = (uint8_t)has;
+			}
+		}
+		for (int cc = 0; cc < 2; cc++) above_u[mb_c * 2u + (uint32_t)cc] = u_has[1][cc];
+		for (int rr = 0; rr < 2; rr++) left_u[rr] = u_has[rr][1];
+
+		// V blocks (2x2)
+		uint8_t v_has[2][2] = {{0, 0}, {0, 0}};
+		const int16_t* v = u + (4 * 16);
+		for (int rr = 0; rr < 2; rr++) {
+			for (int cc = 0; cc < 2; cc++) {
+				uint8_t left_has = (cc == 0) ? left_v[rr] : v_has[rr][cc - 1];
+				uint8_t above_has = (rr == 0) ? above_v[mb_c * 2u + (uint32_t)cc] : v_has[rr - 1][cc];
+				int has = enc_block(e, coeff_probs[2], 0, left_has, above_has, v + (rr * 2 + cc) * 16);
+				v_has[rr][cc] = (uint8_t)has;
+			}
+		}
+		for (int cc = 0; cc < 2; cc++) above_v[mb_c * 2u + (uint32_t)cc] = v_has[1][cc];
+		for (int rr = 0; rr < 2; rr++) left_v[rr] = v_has[rr][1];
+	}
+}
+
+static int enc_tokens_for_grid(EncBoolEncoder* writers, unsigned token_partitions,
+                               uint32_t mb_cols, uint32_t mb_rows, const uint8_t* y_modes,
+                               const int16_t* coeffs,
+                               const uint8_t coeff_probs[4][8][3][num_dct_tokens - 1],
+                               const uint8_t* mb_skip_coeff) {
+	uint8_t* above = calloc(mb_cols, 9u);
+	if (!above) {
 		errno = ENOMEM;
 		return -1;
 	}
-
-	const size_t coeffs_per_mb = 16 + (16 * 16) + (4 * 16) + (4 * 16);
-
 	for (uint32_t mb_r = 0; mb_r < mb_rows; mb_r++) {
-		// The arithmetic coders are separate; above contexts remain in raster order.
 		EncBoolEncoder* e = &writers[vp8_token_partition_for_row(mb_r, token_partitions)];
-		left_y[0] = left_y[1] = left_y[2] = left_y[3] = 0;
-		left_u[0] = left_u[1] = 0;
-		left_v[0] = left_v[1] = 0;
-		left_y2_flag = 0;
-
-		for (uint32_t mb_c = 0; mb_c < mb_cols; mb_c++) {
-			const size_t mb_index = (size_t)mb_r * (size_t)mb_cols + (size_t)mb_c;
-			const int16_t* mb = coeffs + mb_index * coeffs_per_mb;
-
-			int ymode = y_modes ? (int)y_modes[mb_index] : 0;
-			int has_y2 = (ymode != (int)VP8_B_PRED);
-
-			if (mb_skip_coeff && mb_skip_coeff[mb_index]) {
-					// Skipped macroblocks have no coded residual; reset per-block contexts to all-zero.
-					// For Y2, only reset when this MB would have a Y2 block (i.e. not B_PRED).
-					if (has_y2) {
-						above_y2[mb_c] = 0;
-						left_y2_flag = 0;
-					}
-					for (int cc = 0; cc < 4; cc++) above_y[mb_c * 4u + (uint32_t)cc] = 0;
-					for (int rr = 0; rr < 4; rr++) left_y[rr] = 0;
-					for (int cc = 0; cc < 2; cc++) above_u[mb_c * 2u + (uint32_t)cc] = 0;
-					for (int rr = 0; rr < 2; rr++) left_u[rr] = 0;
-					for (int cc = 0; cc < 2; cc++) above_v[mb_c * 2u + (uint32_t)cc] = 0;
-					for (int rr = 0; rr < 2; rr++) left_v[rr] = 0;
-					continue;
-			}
-
-			// Y2
-			if (has_y2) {
-				uint8_t left_has = left_y2_flag;
-				uint8_t above_has = above_y2[mb_c];
-				int has = enc_block(e, coeff_probs[1], 0, left_has, above_has, mb);
-				above_y2[mb_c] = (uint8_t)has;
-				left_y2_flag = (uint8_t)has;
-			} else {
-				// With no Y2 coded (B_PRED), do not update Y2 contexts.
-				// Per RFC 6386, the Y2 neighbor context for a later MB with Y2 is taken from the
-				// most recent MB in the same row/column that had a Y2 block.
-			}
-
-			// Y blocks.
-			uint8_t y_has[4][4];
-			for (int rr = 0; rr < 4; rr++) for (int cc = 0; cc < 4; cc++) y_has[rr][cc] = 0;
-
-			const int y_plane = has_y2 ? 0 : 3;
-			const int first_coeff = has_y2 ? 1 : 0;
-
-			const int16_t* y = mb + 16;
-			for (int rr = 0; rr < 4; rr++) {
-				for (int cc = 0; cc < 4; cc++) {
-					uint8_t left_has = (cc == 0) ? left_y[rr] : y_has[rr][cc - 1];
-					uint8_t above_has = (rr == 0) ? above_y[mb_c * 4u + (uint32_t)cc] : y_has[rr - 1][cc];
-					int has = enc_block(e, coeff_probs[y_plane], first_coeff, left_has, above_has, y + (rr * 4 + cc) * 16);
-					y_has[rr][cc] = (uint8_t)has;
-				}
-			}
-			for (int cc = 0; cc < 4; cc++) above_y[mb_c * 4u + (uint32_t)cc] = y_has[3][cc];
-			for (int rr = 0; rr < 4; rr++) left_y[rr] = y_has[rr][3];
-
-			// U blocks (2x2)
-			uint8_t u_has[2][2] = {{0, 0}, {0, 0}};
-			const int16_t* u = y + (16 * 16);
-			for (int rr = 0; rr < 2; rr++) {
-				for (int cc = 0; cc < 2; cc++) {
-					uint8_t left_has = (cc == 0) ? left_u[rr] : u_has[rr][cc - 1];
-					uint8_t above_has = (rr == 0) ? above_u[mb_c * 2u + (uint32_t)cc] : u_has[rr - 1][cc];
-					int has = enc_block(e, coeff_probs[2], 0, left_has, above_has, u + (rr * 2 + cc) * 16);
-					u_has[rr][cc] = (uint8_t)has;
-				}
-			}
-			for (int cc = 0; cc < 2; cc++) above_u[mb_c * 2u + (uint32_t)cc] = u_has[1][cc];
-			for (int rr = 0; rr < 2; rr++) left_u[rr] = u_has[rr][1];
-
-			// V blocks (2x2)
-			uint8_t v_has[2][2] = {{0, 0}, {0, 0}};
-			const int16_t* v = u + (4 * 16);
-			for (int rr = 0; rr < 2; rr++) {
-				for (int cc = 0; cc < 2; cc++) {
-					uint8_t left_has = (cc == 0) ? left_v[rr] : v_has[rr][cc - 1];
-					uint8_t above_has = (rr == 0) ? above_v[mb_c * 2u + (uint32_t)cc] : v_has[rr - 1][cc];
-					int has = enc_block(e, coeff_probs[2], 0, left_has, above_has, v + (rr * 2 + cc) * 16);
-					v_has[rr][cc] = (uint8_t)has;
-				}
-			}
-			for (int cc = 0; cc < 2; cc++) above_v[mb_c * 2u + (uint32_t)cc] = v_has[1][cc];
-			for (int rr = 0; rr < 2; rr++) left_v[rr] = v_has[rr][1];
-		}
+		enc_token_row(e, mb_r, mb_cols, y_modes, coeffs, coeff_probs, mb_skip_coeff, above);
 	}
-
-	free(above_y);
-	free(above_u);
-	free(above_v);
-	free(above_y2);
+	free(above);
 	return 0;
 }
+
+#ifdef WEBP_HAVE_PARALLEL_TOKENS
+typedef struct {
+	EncBoolEncoder* writers;
+	unsigned partitions;
+	uint32_t cols, rows;
+	const uint8_t* y_modes;
+	const int16_t* coeffs;
+	const uint8_t (*probs)[8][3][num_dct_tokens - 1];
+	const uint8_t* skip;
+	uint8_t* above_rows;
+} EncTokenJobs;
+
+static int enc_partition_job(unsigned partition, void* context) {
+	const EncTokenJobs* jobs = context;
+	EncBoolEncoder* writer = &jobs->writers[partition];
+	for (uint32_t r = partition; r < jobs->rows; r += jobs->partitions) {
+		enc_token_row(writer, r, jobs->cols, jobs->y_modes, jobs->coeffs, jobs->probs, jobs->skip,
+		              jobs->above_rows + (size_t)r * jobs->cols * 9u);
+	}
+	return enc_bool_error(writer) ? -1 : 0;
+}
+
+static uint8_t enc_partition_has_coeff(const int16_t* block, unsigned first) {
+	for (unsigned i = first; i < 16; i++) {
+		if (block[i]) return 1;
+	}
+	return 0;
+}
+
+static int enc_parallel_token_grid(EncTokenJobs* jobs) {
+	const size_t row_size = (size_t)jobs->cols * 9u;
+	const size_t coeffs_per_mb = 16 + 16 * 16 + 4 * 16 + 4 * 16;
+	uint8_t* rows = calloc(jobs->rows, row_size);
+	if (!rows) {
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t bounds[VP8_MAX_TOKEN_PARTITIONS] = {0};
+	for (uint32_t r = 0; r < jobs->rows; r++) {
+		const unsigned partition = vp8_token_partition_for_row(r, jobs->partitions);
+		uint8_t* next = rows + (size_t)r * row_size;
+		if (r + 1u < jobs->rows) {
+			next += row_size;
+			memcpy(next, next - row_size, row_size);
+		}
+		for (uint32_t c = 0; c < jobs->cols; c++) {
+			const size_t mb = (size_t)r * jobs->cols + c;
+			const int has_y2 = !jobs->y_modes || jobs->y_modes[mb] != VP8_B_PRED;
+			const int16_t* coeff = jobs->coeffs + mb * coeffs_per_mb;
+			const int skip = jobs->skip && jobs->skip[mb];
+			if (!skip) {
+				unsigned nonzero = 0;
+				for (size_t i = 0; i < coeffs_per_mb; i++) nonzero += coeff[i] != 0;
+				// At most 25 blocks with 16 two-bit zeros and one EOB each.
+				// A nonzero can add at most 17 decisions; each costs at most 7 shifts.
+				bounds[partition] += 7u * (25u * 33u + 17u * nonzero);
+			}
+			if (r + 1u == jobs->rows) continue;
+			uint8_t* y = next + 4u * c;
+			uint8_t* u = next + 4u * jobs->cols + 2u * c;
+			uint8_t* v = u + 2u * jobs->cols;
+			uint8_t* y2 = next + 8u * jobs->cols + c;
+			if (has_y2) *y2 = skip ? 0 : enc_partition_has_coeff(coeff, 0);
+			for (unsigned j = 0; j < 4; j++) y[j] = skip ? 0 : enc_partition_has_coeff(coeff + 16u * (13u + j), has_y2);
+			for (unsigned j = 0; j < 2; j++) {
+				u[j] = skip ? 0 : enc_partition_has_coeff(coeff + 16u * (19u + j), 0);
+				v[j] = skip ? 0 : enc_partition_has_coeff(coeff + 16u * (23u + j), 0);
+			}
+		}
+	}
+	for (unsigned i = 0; i < jobs->partitions; i++) {
+		const size_t capacity = (bounds[i] + 7u) / 8u + 4u;
+		uint8_t* output = malloc(capacity);
+		if (!output) {
+			free(rows);
+			errno = ENOMEM;
+			return -1;
+		}
+		enc_bool_init_bounded(&jobs->writers[i], output, capacity);
+	}
+	jobs->above_rows = rows;
+	const int rc = os_parallel_run(jobs->partitions, enc_partition_job, jobs);
+	free(rows);
+	return rc;
+}
+#endif
 
 void enc_vp8_compute_adaptive_coeff_probs(uint8_t out_probs[4][8][3][num_dct_tokens - 1],
 							  uint32_t mb_cols,
@@ -1590,7 +1734,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex(uint32_t width,
 	                                                  y1_dc_delta_q, y2_dc_delta_q, y2_ac_delta_q,
 	                                                  uv_dc_delta_q, uv_ac_delta_q, enable_mb_skip,
 	                                                  y_modes, uv_modes, b_modes, lf,
-	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, 1, coeffs,
+	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, 1, 0, coeffs,
 	                                                  coeffs_count, out_payload, out_size);
 }
 
@@ -1610,6 +1754,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 										  EncVp8TokenProbsMode probs_mode,
 										  const EncVp8Segmentation* segmentation,
 										  unsigned token_partitions,
+										  int parallel_tokens,
 										  const int16_t* coeffs,
 										  size_t coeffs_count,
 										  uint8_t** out_payload,
@@ -1620,10 +1765,17 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	}
 	*out_payload = NULL;
 	*out_size = 0;
-	if (!coeffs || !vp8_token_partition_count_valid(token_partitions)) {
+	if (!coeffs || !vp8_token_partition_count_valid(token_partitions) ||
+	    (parallel_tokens && token_partitions == 1)) {
 		errno = EINVAL;
 		return -1;
 	}
+#ifndef WEBP_HAVE_PARALLEL_TOKENS
+	if (parallel_tokens) {
+		errno = ENOTSUP;
+		return -1;
+	}
+#endif
 
 	uint32_t mb_cols = 0, mb_rows = 0;
 	if (enc_vp8_mb_grid(width, height, &mb_cols, &mb_rows) != 0) return -1;
@@ -1719,8 +1871,16 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	EncBoolEncoder tok[VP8_MAX_TOKEN_PARTITIONS];
 	for (unsigned i = 0; i < token_partitions; i++) enc_bool_init(&tok[i]);
 	int rc = -1;
+	const uint8_t (*active_probs)[8][3][num_dct_tokens - 1] = prob_override ? prob_override : default_coeff_probs;
+#ifdef WEBP_HAVE_PARALLEL_TOKENS
+	if (parallel_tokens) {
+		EncTokenJobs jobs = {tok, token_partitions, mb_cols, mb_rows, y_modes, coeffs,
+		                     active_probs, mb_skip_coeff, NULL};
+		if (enc_parallel_token_grid(&jobs) != 0) goto free_tokens;
+	} else
+#endif
 	if (enc_tokens_for_grid(tok, token_partitions, mb_cols, mb_rows, y_modes, coeffs,
-	                        prob_override, mb_skip_coeff) != 0) goto free_tokens;
+	                       active_probs, mb_skip_coeff) != 0) goto free_tokens;
 	const size_t uncompressed = 10;
 	const size_t sizes_off = uncompressed + p0_size;
 	size_t total = sizes_off + 3u * (token_partitions - 1u);

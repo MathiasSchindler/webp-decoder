@@ -167,6 +167,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
                                                  EncVp8TokenProbsMode probs_mode,
                                                  const EncVp8Segmentation* segmentation,
                                                  unsigned token_partitions,
+                                                 int parallel_tokens,
                                                  const int16_t* coeffs,
                                                  size_t coeffs_count,
                                                  uint8_t** out_payload,
@@ -242,6 +243,11 @@ uint32_t enc_vp8_estimate_keyframe_ymode_bits_q8(int ymode);
 uint32_t enc_vp8_estimate_keyframe_uv_mode_bits_q8(int uv_mode);
 uint32_t enc_vp8_estimate_keyframe_bmode_bits_q8(int above_bmode, int left_bmode, int bmode);
 uint8_t enc_vp8_keyframe_bmode_from_ymode(uint8_t ymode);
+
+// Keep DC fixed; choose luma B_PRED AC levels using the VP8 coefficient tree.
+void enc_vp8_trellis_bpred_ac(int16_t block[16], const int16_t original[16], int ac_step,
+                             uint8_t left_has, uint8_t above_has, uint32_t lambda,
+                             const uint8_t coeff_probs_override[4][8][3][11]);
 
 // Dry-run coefficient token bitcount using the actual VP8 bool encoder.
 //

@@ -15,9 +15,12 @@ typedef struct EncBoolEncoder {
 	uint32_t bottom;    /* interval bottom (top bits may carry) */
 	int bit_count;      /* shifts until a full output byte is available */
 	int error;
+	uint8_t bounded;
 } EncBoolEncoder;
 
 void enc_bool_init(EncBoolEncoder* e);
+/* Transfers the buffer to the encoder without allowing growth. */
+void enc_bool_init_bounded(EncBoolEncoder* e, uint8_t* buffer, size_t capacity);
 void enc_bool_free(EncBoolEncoder* e);
 
 /* Encodes a single boolean with probability prob/256 of being 0. */

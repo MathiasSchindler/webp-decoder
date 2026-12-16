@@ -108,6 +108,7 @@ def check_commons(cases, decoder, encoder, dwebp):
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
         check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
+        check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch)
     print(f"Commons oracle checks passed: {decode_checks} decoder fixtures, {encode_checks} encoder round trips")
 
 
@@ -183,6 +184,10 @@ def check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
         require(pixels == baseline, f"{png}: {count} partitions changed decoded pixels")
         streamed, _ = run(decoder, "-ppm-stream", encoded)
         require(streamed == pixels, f"{png}: {count} partitions changed streaming pixels")
+        if count > 1:
+            parallel = scratch / f"partitions-parallel-{count}.webp"
+            run(encoder, "--partitions", str(count), "--parallel-tokens", *flags, png, parallel)
+            require(encoded.read_bytes() == parallel.read_bytes(), f"{png}: {count} parallel streams changed bytes")
 
     repeat = scratch / "partitions-repeat.webp"
     run(encoder, "--partitions", "8", *flags, png, repeat)
@@ -208,7 +213,18 @@ def check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
     _, diagnostic = run(decoder, "-ppm", invalid, invalid_output, status=1)
     require(b"VP8 decode/reconstruction/loopfilter failed" in diagnostic and not invalid_output.exists(),
             "truncated partition table produced unexpected decoder output")
-    print(f"Token partition check passed ({png.name}): 1/2/4/8 layouts, oracle and streaming parity")
+    print(f"Token partition check passed ({png.name}): 1/2/4/8 layouts, oracle and serial/parallel parity")
+
+
+def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
+    a, b = scratch / "rdo-trial.webp", scratch / "rdo-trial-repeat.webp"
+    for opts in (("--trellis",), ("--rdo-reuse",)):
+        run(encoder, "--q", "35", *opts, png, a)
+        run(encoder, "--q", "35", *opts, png, b)
+        require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")
+        compare_oracle(a, width, height, decoder, dwebp, scratch / "trial.ppm", scratch / "trial-ref.ppm",
+                       source=png)
+    print(f"RDO trials passed ({png.name}): trellis and shortlist reuse match the reference decoder")
 
 
 def check_loopfilter(decoder, webp, enabled):

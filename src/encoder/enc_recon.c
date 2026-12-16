@@ -573,6 +573,33 @@ static void refine_dc_quant4x4(int16_t coeff[16], int dc_step, int ac_step,
 	memcpy(res, candidate_res[best], sizeof(candidate_res[best]));
 }
 
+static int try_bpred_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_t pred[16],
+                             int dc_step, int ac_step, uint8_t left_has, uint8_t above_has, uint32_t lambda,
+                             const uint8_t probs[4][8][3][11]) {
+	int16_t trial[16], original[16];
+	memcpy(trial, coeff, sizeof(trial));
+	enc_vp8_ftransform4x4(src, 4, pred, 4, original);
+	enc_vp8_trellis_bpred_ac(trial, original, ac_step, left_has, above_has, lambda, probs);
+	if (memcmp(trial, coeff, sizeof(trial)) == 0) return 0;
+	const uint32_t old_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left_has, above_has, coeff, NULL, probs);
+	const uint32_t new_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left_has, above_has, trial, NULL, probs);
+	if (new_bits > old_bits) return 0;
+
+	int16_t deq[16], before[16], after[16];
+	memcpy(deq, coeff, sizeof(deq));
+	dequant4x4_inplace(deq, dc_step, ac_step);
+	inv_dct4x4(deq, before);
+	memcpy(deq, trial, sizeof(deq));
+	dequant4x4_inplace(deq, dc_step, ac_step);
+	inv_dct4x4(deq, after);
+	if (sse4x4_src_vs_recon(src, pred, after) > sse4x4_src_vs_recon(src, pred, before) ||
+	    sse4x4_boundary_src_vs_recon(src, pred, after) > sse4x4_boundary_src_vs_recon(src, pred, before)) return 0;
+	memcpy(coeff, trial, sizeof(trial));
+	return 1;
+}
+
 static uint32_t sad8x8_plane_src_vs_pred(const uint8_t* src,
 	                                     uint32_t src_stride,
 	                                     uint32_t w,
@@ -897,6 +924,11 @@ int enc_vp8_encode_dc_pred_inloop(const EncYuv420Image* yuv,
 	return 0;
 }
 
+typedef struct {
+	const uint8_t* y_modes;
+	const uint8_t* b_modes;
+} EncRdoModeHints;
+
 static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 								  int quality,
 								  const uint8_t coeff_probs_override[4][8][3][11],
@@ -911,6 +943,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 								  uint8_t* qindex_out,
 								  const EncVp8Segmentation* segmentation,
 								  EncVp8LoopFilterParams* auto_filter_out,
+								  const EncRdoModeHints* hints,
 								  const EncBpredRdoTuning* tuning);
 
 int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
@@ -955,6 +988,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                               &q1,
 	                                               segmentation,
 	                                               refine ? NULL : auto_filter_out,
+	                                               NULL,
 	                                               tuning);
 	if (rc != 0) return rc;
 
@@ -984,10 +1018,14 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 
 	free(c1);
 	free(uv1);
-	free(b1);
-	free(y1);
-
-	return enc_vp8_encode_bpred_uv_rdo_inloop_pass(yuv,
+	const int reuse = tuning && tuning->reuse_modes;
+	if (!reuse) {
+		free(b1);
+		free(y1);
+		b1 = y1 = NULL;
+	}
+	const EncRdoModeHints hints = {y1, b1};
+	rc = enc_vp8_encode_bpred_uv_rdo_inloop_pass(yuv,
 	                                             quality,
 	                                             (const uint8_t (*)[8][3][11])probs1,
 	                                             y_modes_out,
@@ -1001,7 +1039,11 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                             qindex_out,
 	                                             segmentation,
 	                                             auto_filter_out,
+	                                             reuse ? &hints : NULL,
 	                                             tuning);
+	free(b1);
+	free(y1);
+	return rc;
 }
 
 
@@ -1662,6 +1704,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							 uint8_t* qindex_out,
 							 const EncVp8Segmentation* segmentation,
 							 EncVp8LoopFilterParams* auto_filter_out,
+							 const EncRdoModeHints* hints,
 							 const EncBpredRdoTuning* tuning) {
 	// This largely mirrors enc_vp8_encode_bpred_uv_sad_inloop(), but chooses
 	// predictor modes using a quantization-aware distortion estimate:
@@ -1755,6 +1798,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 		ac_deadzone_pct = tuning->ac_deadzone_pct;
 		satd_prune_k = tuning->satd_prune_k;
 	}
+	if (hints && (satd_prune_k == 0 || satd_prune_k > 6)) satd_prune_k = 6;
 	EncVp8QuantFactors recon_factors[ENC_VP8_SEGMENT_COUNT];
 	EncVp8QuantFactors quant_factors[ENC_VP8_SEGMENT_COUNT];
 	const int segment_count = segmentation ? ENC_VP8_SEGMENT_COUNT : 1;
@@ -2087,6 +2131,12 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							cand_modes_count++;
 						}
 						cand_modes_count = (int)satd_prune_k;
+						if (hints && hints->y_modes[mb_index] == 4) {
+							const int prior = hints->b_modes[16u * mb_index + blk];
+							int present = 0;
+							for (int i = 0; i < cand_modes_count; i++) present |= cand_modes_sorted[i] == prior;
+							if (!present) cand_modes_sorted[cand_modes_count++] = prior;
+						}
 					} else {
 						for (Vp8BMode m = B_DC_PRED; m <= B_HU_PRED; m++) cand_modes_sorted[cand_modes_count++] = (int)m;
 					}
@@ -2138,6 +2188,12 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						best_has = 0;
 					}
 
+					if (tuning && tuning->ac_trellis &&
+					    try_bpred_trellis(best_coeff, src4, best_pred4, qf.y1_dc, qf.y1_ac,
+					                      left_has_ctx, above_has_ctx, lambda_y, coeff_probs_override)) {
+						best_has = 0;
+						for (int i = 0; i < 16; i++) best_has |= (uint8_t)(best_coeff[i] != 0);
+					}
 					cand_b_modes[blk] = (uint8_t)best_mode;
 					if (mode_bits_q8) bpred_signal_bits_q8 += mode_bits_q8[best_mode];
 					for (int i = 0; i < 16; i++) cand_y_coeffs[blk][i] = best_coeff[i];

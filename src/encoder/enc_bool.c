@@ -7,6 +7,10 @@
 static int ensure_cap(EncBoolEncoder* e, size_t add) {
 	if (e->error) return -1;
 	if (e->size + add <= e->cap) return 0;
+	if (e->bounded) {
+		e->error = 1;
+		return -1;
+	}
 	size_t new_cap = e->cap ? e->cap : 256;
 	while (new_cap < e->size + add) new_cap *= 2;
 	uint8_t* grown = (uint8_t*)realloc(e->buf, new_cap);
@@ -52,6 +56,13 @@ void enc_bool_init(EncBoolEncoder* e) {
 	e->range = 255;
 	e->bottom = 0;
 	e->bit_count = 24;
+}
+
+void enc_bool_init_bounded(EncBoolEncoder* e, uint8_t* buffer, size_t capacity) {
+	enc_bool_init(e);
+	e->buf = buffer;
+	e->cap = capacity;
+	e->bounded = 1;
 }
 
 void enc_bool_free(EncBoolEncoder* e) {

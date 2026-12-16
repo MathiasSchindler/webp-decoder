@@ -54,6 +54,9 @@ try {
             ForEach-Object { $_.Path }
         $output = Join-Path $build "$target.exe"
         $opt = if ($target -eq 'decoder') { '-O3' } else { '-Os' }
+        if ($target -eq 'encoder') {
+            $files += @('-DWEBP_HAVE_PARALLEL_TOKENS', 'src\platform\windows\parallel.c')
+        }
         Invoke-Tool $clangPath ($common + $files + $imports + @($builtins, $opt, '-o', $output))
         Write-Output "Built $output"
     }

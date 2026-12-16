@@ -3,6 +3,7 @@ EXPORTS
  CloseHandle
  CreateFileMappingW
  CreateFileW
+ CreateThread
  ExitProcess
  GetCommandLineW
  GetFileSizeEx
@@ -17,6 +18,8 @@ EXPORTS
  MultiByteToWideChar
  QueryPerformanceCounter
  QueryPerformanceFrequency
+ SwitchToThread
  UnmapViewOfFile
+ WaitForSingleObject
  WideCharToMultiByte
  WriteFile

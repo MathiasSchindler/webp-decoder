@@ -150,7 +150,7 @@ overlapping parts of the rate–distortion curves, without extrapolation.
 `--partitions 1|2|4|8` selects the number of VP8 token streams. Macroblock
 row `r` goes to stream `r % count`, while coefficient probability contexts
 still follow raster order across rows. The default is one partition, and
-the writer currently runs serially at every setting.
+the measurements below used the serial writer.
 
 On Windows ARM64, we encoded the nine prepared Commons images at `-q 75`,
 rotating the order of the four partition counts between images. The total
@@ -168,6 +168,38 @@ All 36 decoded images matched `dwebp`, and pixels were identical across
 partition counts. The reported partition sizes matched `webpinfo`. Eight
 partitions added 290 bytes across the corpus (0.04%); the timings do not
 establish a serial speedup.
+
+## Trellis, shortlist reuse, and parallel token jobs
+
+The three switches are opt-in. The comparisons below used the same
+prepared Commons PNGs and native Windows ARM64 executables.
+
+- **M17 (`--trellis`):** The unrestricted AC search gained 0.19 dB
+  RGB PSNR at matched bytes but needed 8.4% more bytes at matched SSIM.
+  The guarded search keeps the original coefficients unless the trial
+  passes local token-rate, pixel-error, and predictor-boundary checks.
+  Across six 320/896-pixel inputs at `-q 25, 45, 65, 85`, the guarded
+  search saved 0.07% at matched SSIM and gained 0.008 dB RGB PSNR at
+  matched bytes. Across the three 1920-pixel versions at `-q 30, 55, 80`,
+  it saved 0.10% and gained 0.005 dB, at about 8% more encode time. Those
+  gains are too small to justify a default.
+- **M18 (`--rdo-reuse`):** The second adaptive pass uses a six-mode
+  SATD shortlist and also evaluates the first pass's winner if needed.
+  On the same six inputs, paired encoding time improved by about 3%;
+  matched-SSIM bytes fell 0.14% and RGB PSNR changed by +0.009 dB.
+  The default search remains exhaustive.
+- **M19 (`--parallel-tokens`):** The writer builds incoming row
+  contexts in raster order and gives each partition a private output
+  buffer. It follows [Greenfield's structured job model](https://github.com/MathiasSchindler/greenfield/blob/main/docs/threading.md):
+  immutable inputs, disjoint outputs, no worker allocations or TLS,
+  and every job joined before returning. The encoder uses native
+  threads on Windows and Linux; it does not fork.
+
+Parallel writing was byte-identical to serial writing. The paired
+end-to-end run was about 2% faster for eight-partition `bpred` at 1920
+pixels and about 6% slower for four-partition `bpred-rdo` at 320/896
+pixels. There is no reliable general speed gain yet, so the encoder
+defaults to one partition and serial writing.
 
 ## Historical baseline and tuning
 

@@ -90,8 +90,13 @@ to disable it. Other modes keep filtering off unless `--loopfilter` is set.
 Use `--segmentation` with `bpred-rdo` to try variance-based macroblock
 quantization. It is off by default.
 Use `--partitions 2`, `--partitions 4`, or `--partitions 8` to split tokens
-by macroblock row. The default is one partition, and encoding is serial
-at every setting.
+by macroblock row. `--parallel-tokens` writes those partitions concurrently
+on Linux x86-64 and Windows ARM64 without changing the bytes. The default
+is one partition and serial writing.
+
+The `bpred-rdo` options `--trellis` and `--rdo-reuse` are experimental:
+the first tests alternative luma AC coefficients with dry-run rate
+estimation; the second reuses selected modes in the adaptive second pass.
 
 ## Further reading
 

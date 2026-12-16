@@ -29,6 +29,10 @@ WIN_IMPORT WinChar** CommandLineToArgvW(const WinChar* command, int* argc);
 WIN_IMPORT void* LocalFree(void* ptr);
 WIN_IMPORT __declspec(noreturn) void ExitProcess(uint32_t status);
 WIN_IMPORT uint32_t GetLastError(void);
+WIN_IMPORT WinHandle CreateThread(void* security, size_t stack_size, uint32_t (*entry)(void*),
+                                  void* context, uint32_t flags, uint32_t* thread_id);
+WIN_IMPORT uint32_t WaitForSingleObject(WinHandle handle, uint32_t timeout_ms);
+WIN_IMPORT int SwitchToThread(void);
 
 WIN_IMPORT int WideCharToMultiByte(uint32_t cp, uint32_t flags, const WinChar* src, int src_len,
                                  char* dst, int dst_len, const char* fallback, int* used_fallback);

@@ -19,7 +19,9 @@ make test
 `make test` compares every prepared Commons WebP against `dwebp` and encodes
 each prepared PNG, checking that both decoders agree on the result.
 It also encodes a Commons photo with each token partition count and checks
-that partitioning preserves pixels and that malformed sizes are rejected.
+that partitioning preserves pixels, parallel and serial writers match,
+and malformed sizes are rejected. The opt-in trellis and shortlist-reuse
+modes are each checked for determinism and pixel parity with `dwebp`.
 Set `LIBWEBP_BIN_DIR=/path/to/libwebp/examples` if `dwebp` is not on `PATH`.
 Tests do not download data or fall back to synthetic images if the
 [Commons corpus](../images/README.md) is missing.
