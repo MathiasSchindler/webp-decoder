@@ -20,14 +20,15 @@ typedef enum {
 static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "Usage: ");
 	fmt_write_str(OS_STDERR, argv0);
-	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
+	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter|--no-loopfilter] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
 	                 "\n"
 	                 "Standalone VP8 keyframe (lossy) encoder producing a simple WebP container.\n"
 	                 "\n"
 	                 "Options:\n"
 	                 "  --q <0..100>           Quality (mapped to VP8 qindex). Default: 75\n"
 	                 "  --mode <bpred|bpred-rdo|i16|dc>  Intra mode strategy. Default: bpred-rdo\n"
-	                 "  --loopfilter | --lf    Write deterministic loopfilter header params derived from qindex\n"
+	                 "  --loopfilter | --lf    Enable deblocking (default for bpred-rdo)\n"
+	                 "  --no-loopfilter      Disable deblocking\n"
 	                 "  --token-probs <default|adaptive|adaptive2>  Emit coefficient token prob updates. Default: adaptive\n"
 	                 "  --mb-skip              Experimental: signal mb_skip_coeff and omit tokens for all-zero MBs\n"
 	                 "  --bpred-rdo-lambda-mul N  Tune bpred-rdo: multiply lambda(qindex) by N (default 10)\n"
@@ -84,7 +85,7 @@ static int parse_mode(const char* s, EncMode* out) {
 
 int main(int argc, char** argv) {
 	int quality = 75;
-	int enable_loopfilter = 0;
+	int loopfilter_override = -1;
 	int enable_mb_skip = 0;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
@@ -119,7 +120,12 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		if (strcmp(argv[argi], "--loopfilter") == 0 || strcmp(argv[argi], "--lf") == 0) {
-			enable_loopfilter = 1;
+			loopfilter_override = 1;
+			argi += 1;
+			continue;
+		}
+		if (strcmp(argv[argi], "--no-loopfilter") == 0) {
+			loopfilter_override = 0;
 			argi += 1;
 			continue;
 		}
@@ -363,6 +369,7 @@ int main(int argc, char** argv) {
 
 	uint8_t* vp8 = NULL;
 	size_t vp8_size = 0;
+	const int enable_loopfilter = loopfilter_override < 0 ? mode == ENC_MODE_BPRED_RDO : loopfilter_override;
 	if (enable_loopfilter) {
 		EncVp8LoopFilterParams lf;
 		enc_vp8_loopfilter_from_qindex(qindex, &lf);

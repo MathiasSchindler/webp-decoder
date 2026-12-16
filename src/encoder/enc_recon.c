@@ -532,35 +532,41 @@ static uint32_t satd4x4_src_vs_pred(const uint8_t src4[16], const uint8_t pred4[
 // Small trellis: tweak quantized DC by a couple of steps to reduce SSE.
 // This helps reduce systematic luma bias (visible as banding) in heavily
 // quantized textured areas.
-static void refine_dc_quant4x4(int16_t coeff[16], int dc_step, int ac_step, const uint8_t src4[16], const uint8_t pred4[16]) {
-	if (!coeff) return;
+static void refine_dc_quant4x4(int16_t coeff[16], int dc_step, int ac_step,
+                               const uint8_t src4[16], const uint8_t pred4[16], int16_t res[16]) {
 	const int16_t base_dc = coeff[0];
+	int16_t deq[16];
+	memcpy(deq, coeff, sizeof(deq));
+	dequant4x4_inplace(deq, dc_step, ac_step);
+	int has_ac = 0;
+	for (int i = 1; i < 16; i++) has_ac |= deq[i] != 0;
+
 	uint32_t best_sse = 0xFFFFFFFFu;
 	uint32_t base_sse = 0xFFFFFFFFu;
-	int16_t best_dc = base_dc;
+	int best = 1;
+	int16_t candidate_dc[3];
+	int16_t candidate_res[3][16];
 
-	for (int delta = -1; delta <= 1; delta++) {
-		int dc_i = (int)base_dc + delta;
+	for (int i = 0; i < 3; i++) {
+		int dc_i = (int)base_dc + i - 1;
 		if (dc_i < -32768) dc_i = -32768;
 		if (dc_i > 32767) dc_i = 32767;
-		int16_t cand[16];
-		for (int i = 0; i < 16; i++) cand[i] = coeff[i];
-		cand[0] = (int16_t)dc_i;
-		dequant4x4_inplace(cand, dc_step, ac_step);
-		int16_t res[16];
-		inv_dct4x4(cand, res);
-		uint32_t sse = sse4x4_boundary_src_vs_recon(src4, pred4, res);
-		if (delta == 0) base_sse = sse;
+		candidate_dc[i] = (int16_t)dc_i;
+		deq[0] = (int16_t)(dc_i * dc_step);
+		if (has_ac) inv_dct4x4(deq, candidate_res[i]);
+		else vp8_inv_dct4x4_dc_only(deq[0], candidate_res[i]);
+		uint32_t sse = sse4x4_boundary_src_vs_recon(src4, pred4, candidate_res[i]);
+		if (i == 1) base_sse = sse;
 		if (sse < best_sse) {
 			best_sse = sse;
-			best_dc = (int16_t)dc_i;
+			best = i;
 		}
 	}
 
 	// Only apply if it provides a clear improvement on predictor-relevant edges.
-	if (best_dc != base_dc && best_sse + 64u < base_sse) {
-		coeff[0] = best_dc;
-	}
+	if (best_sse + 64u >= base_sse) best = 1;
+	coeff[0] = candidate_dc[best];
+	memcpy(res, candidate_res[best], sizeof(candidate_res[best]));
 }
 
 static uint32_t sad8x8_plane_src_vs_pred(const uint8_t* src,
@@ -1834,7 +1840,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					pred8_fill4x4(pred4, pred_u_tmp, bx, by);
 					enc_vp8_ftransform4x4(src4, 4, pred4, 4, ublk_tmp[n]);
 					rdo_quantize4x4_inplace(ublk_tmp[n], quant.uv_dc, quant.uv_ac, quant_mode, ac_deadzone_pct);
-					refine_dc_quant4x4(ublk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4);
+					int16_t res[16];
+					refine_dc_quant4x4(ublk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4, res);
 					if (use_entropy_rate && !use_dry_run_rate) {
 						uint8_t has = 0;
 						uint8_t left_has = (bx == 0) ? 0 : u_has[by >> 2][(bx >> 2) - 1];
@@ -1852,11 +1859,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					} else if (!use_entropy_rate) {
 						rate += rdo_rate_proxy4x4(ublk_tmp[n]);
 					}
-					int16_t deq[16];
-					for (int i = 0; i < 16; i++) deq[i] = ublk_tmp[n][i];
-					dequant4x4_inplace(deq, qf.uv_dc, qf.uv_ac);
-					int16_t res[16];
-					inv_dct4x4(deq, res);
 					for (int i = 0; i < 16; i++) {
 						int32_t v = (int32_t)pred4[i] + (int32_t)res[i];
 						uint8_t r = clamp255_i32(v);
@@ -1872,7 +1874,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					pred8_fill4x4(pred4, pred_v_tmp, bx, by);
 					enc_vp8_ftransform4x4(src4, 4, pred4, 4, vblk_tmp[n]);
 					rdo_quantize4x4_inplace(vblk_tmp[n], quant.uv_dc, quant.uv_ac, quant_mode, ac_deadzone_pct);
-					refine_dc_quant4x4(vblk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4);
+					int16_t res[16];
+					refine_dc_quant4x4(vblk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4, res);
 					if (use_entropy_rate && !use_dry_run_rate) {
 						uint8_t has = 0;
 						uint8_t left_has = (bx == 0) ? 0 : v_has[by >> 2][(bx >> 2) - 1];
@@ -1890,11 +1893,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					} else if (!use_entropy_rate) {
 						rate += rdo_rate_proxy4x4(vblk_tmp[n]);
 					}
-					int16_t deq[16];
-					for (int i = 0; i < 16; i++) deq[i] = vblk_tmp[n][i];
-					dequant4x4_inplace(deq, qf.uv_dc, qf.uv_ac);
-					int16_t res[16];
-					inv_dct4x4(deq, res);
 					for (int i = 0; i < 16; i++) {
 						int32_t v = (int32_t)pred4[i] + (int32_t)res[i];
 						uint8_t r = clamp255_i32(v);
@@ -2054,7 +2052,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						int16_t coeff[16];
 						enc_vp8_ftransform4x4(src4, 4, pred4, 4, coeff);
 						rdo_quantize4x4_inplace(coeff, quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct);
-						refine_dc_quant4x4(coeff, qf.y1_dc, qf.y1_ac, src4, pred4);
+						int16_t res[16];
+						refine_dc_quant4x4(coeff, qf.y1_dc, qf.y1_ac, src4, pred4, res);
 						uint32_t rate = 0;
 						uint8_t has = 0;
 						rate += rdo_bmode_signal_cost(mode);
@@ -2073,11 +2072,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							for (int i = 0; i < 16; i++) has |= (uint8_t)(coeff[i] != 0);
 						}
 
-						int16_t deq[16];
-						for (int i = 0; i < 16; i++) deq[i] = coeff[i];
-						dequant4x4_inplace(deq, qf.y1_dc, qf.y1_ac);
-						int16_t res[16];
-						inv_dct4x4(deq, res);
 						uint32_t sse = sse4x4_src_vs_recon(src4, pred4, res);
 						uint32_t cost = sse + (uint32_t)((uint64_t)lambda_y * (uint64_t)rate);
 						if (!best_inited || cost < best_cost) {

@@ -18,8 +18,9 @@ chroma AC step. This change keeps the coefficient selection settings and
 the frame signaling unchanged.
 
 On Windows ARM64, we swept `-q 30, 50, 70, 85, 95` on the nine prepared
-Commons PNGs (`320`, `896`, and `1920` long edges). The reference was
-`cwebp` 1.6.0 at method 4; all output was decoded with the same `dwebp`.
+Commons PNGs (`320`, `896`, and `1920` long edges), with the loopfilter
+disabled in both builds of our encoder. The reference was `cwebp` 1.6.0
+at method 4; all output was decoded with the same `dwebp`.
 We averaged the change in bytes at matched luma SSIM, interpolating log
 file size over each pair of curves' overlapping quality range.
 
@@ -36,6 +37,35 @@ file size** (all six improved). It still trailed `cwebp` by 1.19 dB on that
 subset. These PSNR comparisons interpolate over common log-size intervals
 without extrapolation. The two red/green gradient fixtures also improved
 on Butteraugli without changing file size.
+
+## December 2026: faster RDO and deblocking by default
+
+The default `bpred-rdo` mode now enables the existing loopfilter mapping.
+It only changes the frame header's filter signaling; use `--no-loopfilter`
+to reproduce the previous unfiltered output. Other modes keep their old
+defaults.
+
+On the prepared Commons photos, both encodes of each input were measured
+on the same Windows ARM64 machine, alternating their order and decoding
+with libwebp 1.6.0. Compared with `--no-loopfilter`:
+
+| Long edges | Quality sweep | Bytes at matched SSIM | RGB PSNR at matched bytes |
+|---|---|---:|---:|
+| 320, 896 | 30, 55, 75, 90, 95 | -10.8% | +0.06 dB |
+| 1920 | 30, 65, 90 | -9.2% | +0.12 dB |
+
+All nine inputs improved on matched-SSIM rate. The harbour photo lost
+0.01–0.03 dB of RGB PSNR; the other two photos gained PSNR at each size.
+Filtering changed encode times by less than 1% in aggregate on each size
+group.
+
+We kept the `dry-run` estimator as the default. On the six smaller
+inputs, `entropy` was 3.6% faster, but required 0.3% more bytes at matched
+SSIM and lost 0.014 dB at matched size. Instead, the encoder now avoids
+recursive coefficient-tree searches and reuses the DC refinement residual.
+With filtering held fixed on 27 paired encodes (all nine prepared inputs
+at `-q 40, 75, 90`), the output was byte-identical and total encode time
+fell from 117.2 s to 111.6 s, about 5% faster.
 
 ## Historical baseline and tuning
 

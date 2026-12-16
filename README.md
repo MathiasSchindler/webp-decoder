@@ -84,6 +84,8 @@ Quality ranges from 0 to 100 and defaults to 75. Input must be non-interlaced
 8- or 16-bit grayscale or RGB PNG, with or without alpha. Indexed PNGs are not
 supported. **Alpha is ignored**, so composite transparent images before
 encoding if the background matters. Output is always lossy and opaque.
+The default `bpred-rdo` mode enables deblocking; use `--no-loopfilter`
+to disable it. Other modes keep filtering off unless `--loopfilter` is set.
 
 ## Further reading
 

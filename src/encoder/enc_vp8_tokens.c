@@ -100,20 +100,32 @@ typedef enum {
 	num_dct_tokens
 } dct_token;
 
-// Tree indices are even node offsets; leaves are negative symbols.
-static const int8_t coeff_tree[2 * (num_dct_tokens - 1)] = {
-	-dct_eob, 2,
-	-DCT_0, 4,
-	-DCT_1, 6,
-	8, 12,
-	-DCT_2, 10,
-	-DCT_3, -DCT_4,
-	14, 16,
-	-dct_cat1, -dct_cat2,
-	18, 20,
-	-dct_cat3, -dct_cat4,
-	-dct_cat5, -dct_cat6,
+typedef struct {
+	uint16_t nodes;
+	uint16_t right;
+} CoeffTokenPath;
+
+// VP8 coefficient tree paths, indexed by probability node (increasing along
+// each path). `right` marks the visited nodes whose coded bit is one.
+static const CoeffTokenPath coeff_token_paths[num_dct_tokens] = {
+	[DCT_0] = {0x003, 0x001},
+	[DCT_1] = {0x007, 0x003},
+	[DCT_2] = {0x01f, 0x007},
+	[DCT_3] = {0x03f, 0x017},
+	[DCT_4] = {0x03f, 0x037},
+	[dct_cat1] = {0x0cf, 0x00f},
+	[dct_cat2] = {0x0cf, 0x08f},
+	[dct_cat3] = {0x34f, 0x04f},
+	[dct_cat4] = {0x34f, 0x24f},
+	[dct_cat5] = {0x54f, 0x14f},
+	[dct_cat6] = {0x54f, 0x54f},
+	[dct_eob] = {0x001, 0x000},
 };
+
+static inline unsigned coeff_path_nodes(CoeffTokenPath path, int prev_token_was_zero) {
+	// A zero coefficient suppresses the EOB decision at the root of the next token.
+	return (unsigned)path.nodes & ~(unsigned)(prev_token_was_zero != 0);
+}
 
 static const uint8_t coeff_bands[16] = {0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7};
 static const uint8_t zigzag[16] = {0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15};
@@ -232,12 +244,7 @@ static inline uint32_t log2_q8_u16(uint32_t x) {
 	if (x == 0) return 0;
 	if (x >= 256u) return 8u << 8;
 	// floor(log2(x))
-	uint32_t l = 0;
-	uint32_t t = x;
-	while (t > 1u) {
-		t >>= 1u;
-		l++;
-	}
+	const uint32_t l = 31u - (unsigned)__builtin_clz(x);
 	// Normalize to [128..255] with shift.
 	const uint32_t shift = 7u - l;
 	uint32_t m = x << shift; // 128..255
@@ -335,8 +342,13 @@ uint32_t enc_vp8_estimate_keyframe_bmode_bits_q8(int above_bmode, int left_bmode
 }
 
 static uint32_t cost_write_coeff_token_q8(const uint8_t probs[num_dct_tokens - 1], int prev_token_was_zero, int token) {
-	int start_node = prev_token_was_zero ? 2 : 0;
-	return cost_treed_write_q8(coeff_tree, probs, start_node, token);
+	const CoeffTokenPath path = coeff_token_paths[token];
+	uint32_t cost = 0;
+	for (unsigned nodes = coeff_path_nodes(path, prev_token_was_zero); nodes != 0; nodes &= nodes - 1u) {
+		const unsigned i = (unsigned)__builtin_ctz(nodes);
+		cost += cost_bool_put_q8(probs[i], (path.right >> i) & 1);
+	}
+	return cost;
 }
 
 static uint32_t cost_block_q8(const uint8_t coeff_probs_plane[8][3][num_dct_tokens - 1],
@@ -359,7 +371,7 @@ static uint32_t cost_block_q8(const uint8_t coeff_probs_plane[8][3][num_dct_toke
 	if (last_nz < 0) {
 		int band = (int)coeff_bands[first_coeff];
 		const uint8_t* probs = coeff_probs_plane[band][ctx3];
-		cost += cost_treed_write_q8(coeff_tree, probs, 0, dct_eob);
+		cost += cost_bool_put_q8(probs[0], 0);
 		if (out_has_coeffs) *out_has_coeffs = 0;
 		return cost;
 	}
@@ -395,7 +407,7 @@ static uint32_t cost_block_q8(const uint8_t coeff_probs_plane[8][3][num_dct_toke
 		int i = last_nz + 1;
 		int band = (int)coeff_bands[i];
 		const uint8_t* probs = coeff_probs_plane[band][ctx3];
-		cost += cost_treed_write_q8(coeff_tree, probs, 0, dct_eob);
+		cost += cost_bool_put_q8(probs[0], 0);
 	}
 
 	if (out_has_coeffs) *out_has_coeffs = (uint8_t)current_has_coeffs;
@@ -565,8 +577,11 @@ static dct_token token_for_abs(int abs_value, uint32_t* out_extra, const uint8_t
 }
 
 static void enc_write_coeff_token(EncBoolEncoder* e, const uint8_t probs[num_dct_tokens - 1], int prev_token_was_zero, int token) {
-	int start_node = prev_token_was_zero ? 2 : 0; // skip eob branch when prev token was DCT_0
-	enc_treed_write(e, coeff_tree, probs, start_node, token);
+	const CoeffTokenPath path = coeff_token_paths[token];
+	for (unsigned nodes = coeff_path_nodes(path, prev_token_was_zero); nodes != 0; nodes &= nodes - 1u) {
+		const unsigned i = (unsigned)__builtin_ctz(nodes);
+		enc_bool_put(e, probs[i], (path.right >> i) & 1);
+	}
 }
 
 static int enc_block(EncBoolEncoder* e,
@@ -589,7 +604,7 @@ static int enc_block(EncBoolEncoder* e,
 	if (last_nz < 0) {
 		int band = (int)coeff_bands[first_coeff];
 		const uint8_t* probs = coeff_probs_plane[band][ctx3];
-		enc_treed_write(e, coeff_tree, probs, 0, dct_eob);
+		enc_bool_put(e, probs[0], 0);
 		return 0;
 	}
 
@@ -625,7 +640,7 @@ static int enc_block(EncBoolEncoder* e,
 		int i = last_nz + 1;
 		int band = (int)coeff_bands[i];
 		const uint8_t* probs = coeff_probs_plane[band][ctx3];
-		enc_treed_write(e, coeff_tree, probs, 0, dct_eob);
+		enc_bool_put(e, probs[0], 0);
 	}
 
 	return current_has_coeffs;
@@ -706,27 +721,11 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 
 // --- Coefficient probability adaptation (keyframes only) ---
 
-static void count_treed_path(uint32_t node_counts[num_dct_tokens - 1][2], const int8_t* tree, int start_node, int symbol) {
-	int node = start_node;
-	for (;;) {
-		const int8_t left = tree[node + 0];
-		const int8_t right = tree[node + 1];
-
-		int go_right = 0;
-		if (left <= 0) {
-			go_right = (-left == symbol) ? 0 : 1;
-		} else {
-			go_right = tree_contains_symbol(tree, (int)left, symbol) ? 0 : 1;
-		}
-
-		unsigned idx = (unsigned)node >> 1;
-		if (idx < (unsigned)(num_dct_tokens - 1)) {
-			node_counts[idx][(unsigned)go_right]++;
-		}
-
-		const int next = go_right ? (int)right : (int)left;
-		if (next <= 0) return;
-		node = next;
+static void count_coeff_path(uint32_t node_counts[num_dct_tokens - 1][2], int prev_token_was_zero, int token) {
+	const CoeffTokenPath path = coeff_token_paths[token];
+	for (unsigned nodes = coeff_path_nodes(path, prev_token_was_zero); nodes != 0; nodes &= nodes - 1u) {
+		const unsigned i = (unsigned)__builtin_ctz(nodes);
+		node_counts[i][(path.right >> i) & 1]++;
 	}
 }
 
@@ -749,7 +748,7 @@ static int count_block_coeff_prob_branches(uint32_t counts[4][8][3][num_dct_toke
 	// All remaining coefficients are 0 => immediate EOB.
 	if (last_nz < 0) {
 		int band = (int)coeff_bands[first_coeff];
-		count_treed_path(counts[coeff_plane][band][ctx3], coeff_tree, /*start_node=*/0, dct_eob);
+		counts[coeff_plane][band][ctx3][0][0]++;
 		return 0;
 	}
 
@@ -763,8 +762,7 @@ static int count_block_coeff_prob_branches(uint32_t counts[4][8][3][num_dct_toke
 		const uint8_t* extra_probs = NULL;
 		dct_token tok = token_for_abs(abs_value, &extra, &extra_probs);
 
-		int start_node = prev_token_was_zero ? 2 : 0;
-		count_treed_path(counts[coeff_plane][band][ctx3], coeff_tree, start_node, (int)tok);
+		count_coeff_path(counts[coeff_plane][band][ctx3], prev_token_was_zero, (int)tok);
 
 		if (abs_value != 0) current_has_coeffs = 1;
 
@@ -779,7 +777,7 @@ static int count_block_coeff_prob_branches(uint32_t counts[4][8][3][num_dct_toke
 	if (last_nz < 15) {
 		int i = last_nz + 1;
 		int band = (int)coeff_bands[i];
-		count_treed_path(counts[coeff_plane][band][ctx3], coeff_tree, /*start_node=*/0, dct_eob);
+		counts[coeff_plane][band][ctx3][0][0]++;
 	}
 
 	return current_has_coeffs;

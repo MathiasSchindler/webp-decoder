@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import zlib
@@ -114,6 +115,12 @@ def compare_oracle(webp, width, height, decoder, dwebp, actual, oracle, source=N
     require(pixels == oracle.read_bytes(), f"{source or webp}: decoder pixels differ from dwebp")
 
 
+def check_loopfilter(decoder, webp, enabled):
+    info, _ = run(decoder, "-info", webp)
+    level = re.search(rb"(?m)^  Level:[ \t]+([0-9]+)$", info)
+    require(level and (int(level[1]) > 0) == enabled, f"{webp}: unexpected loopfilter level")
+
+
 def smoke(decoder, encoder, fixture, width, height):
     with tempfile.TemporaryDirectory(prefix="webp smoke ") as directory:
         scratch = Path(directory)
@@ -141,7 +148,11 @@ def smoke(decoder, encoder, fixture, width, height):
 
         encoded = scratch / "r\u00e9encoded.webp"
         run(encoder, "--bpred-rdo-lambda-mul", "5000000010", png_path, encoded, status=2)
-        run(encoder, "--loopfilter", png_path, encoded)
+        run(encoder, png_path, encoded)
+        check_loopfilter(decoder, encoded, enabled=True)
+        unfiltered = scratch / "unfiltered.webp"
+        run(encoder, "--no-loopfilter", png_path, unfiltered)
+        check_loopfilter(decoder, unfiltered, enabled=False)
         run(decoder, "-png", encoded, png_path)
         read_rgb_png(png_path, width, height)
         _, diagnostic = run(decoder, "-info", scratch / "missing.webp", status=1)

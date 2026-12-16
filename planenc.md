@@ -35,7 +35,8 @@ Important note up front: a practical encoder will not be bit-identical to libweb
   key frame, one token partition, and no segmentation.
 - Implemented modes: `dc`, `i16`, `bpred`, and the default `bpred-rdo`.
   Adaptive coefficient probabilities are enabled by default in the
-  B_PRED modes; loopfilter signaling is opt-in.
+  B_PRED modes. Loopfilter signaling defaults to on for `bpred-rdo` and
+  off for the other modes.
 
 Not implemented:
 
@@ -64,7 +65,9 @@ Current CLI:
 
 - `./build/encoder <in.png> <out.webp>` encodes lossy VP8 (defaults: `--q 75`, `--mode bpred-rdo`)
 - `./build/encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
-- `./build/encoder --loopfilter <in.png> <out.webp>` opt-in: writes loopfilter header params (derived deterministically from qindex)
+- `./build/encoder --loopfilter <in.png> <out.webp>` explicitly enables
+  deblocking with header parameters derived from qindex. Use
+  `--no-loopfilter` to opt out of the `bpred-rdo` default.
 
 Use `--mode bpred` for the simple baseline.
 
@@ -98,7 +101,7 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 | 7 | Quantization + `-q` mapping | Done | `src/encoder/enc_quant.c` |
 | 8 | Token encoding (non-zero coeffs) | Done | `src/encoder/enc_vp8_tokens.c` |
 | 9 | Mode decisions + in-loop recon | Done (I16, B_PRED and B_PRED RDO) | `src/encoder/enc_recon.c` |
-| 10 | Loopfilter params (header) | Done (opt-in header params) | `src/encoder/enc_loopfilter.c` |
+| 10 | Loopfilter params (header) | Done (enabled by default in `bpred-rdo`) | `src/encoder/enc_loopfilter.c` |
 | 11 | Segmentation (optional) | Not started | `src/encoder/enc_vp8_tokens.c` |
 | 12 | Token partitions > 1 | Not started | `src/encoder/enc_vp8_tokens.c` |
 | 13 | `VP8X` + metadata chunks | Not started | `src/encoder/enc_riff.c` |
@@ -371,7 +374,8 @@ Goal: set loop filter header fields sensibly.
 
 Implemented (current slice):
 
-- Opt-in flag (`--loopfilter`) that writes deterministic loopfilter header params derived from qindex.
+- Explicit `--loopfilter` and `--no-loopfilter` switches override the mode's
+  default for deterministic loopfilter header params.
 - Default behavior remains unchanged unless explicitly enabled.
 
 Tests:
