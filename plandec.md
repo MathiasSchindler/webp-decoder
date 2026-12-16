@@ -1,6 +1,7 @@
 # Decoder plan / status (WebP VP8)
 
-Date: 2026-01-08
+Started 2026-01-08. See the [user README](README.md) for supported formats
+and usage, and [performance.md](performance.md) for benchmark history.
 
 This file is a *living* status + roadmap for this repository’s standalone WebP (lossy VP8) decoder.
 
@@ -26,6 +27,8 @@ Core VP8/WebP decoding (lossy still images):
   - Built-in PNG output (`-png`) using a minimal PNG writer (RGB8, filter=0, zlib stored blocks)
 - Pixel-output commands now use a fused decode+reconstruct path that streams
   macroblock coefficients and avoids frame-sized coefficient arrays.
+- Pixel-output commands keep padded plane strides until output; I420 writes
+  only visible bytes. Diagnostic paths can still buffer the frame for tracing.
 - x86_64 builds include guarded SIMD helpers for loopfilter edges,
   reconstruction block add/clamp, and YUV-to-RGB formatting; `NATIVE=0` builds
   still compile with the baseline x86-64 ISA.
@@ -42,8 +45,8 @@ Engineering / build system status:
 - Repo hygiene for publication (README, license, ignore rules).
 - `make` builds static Linux x86_64 syscall-only `build/decoder` and
   `build/encoder` binaries. The default decoder is speed-oriented
-  (`-O3 -march=native`); `make NATIVE=0 all` keeps the decoder on baseline
-  `-march=x86-64` while still compiling the guarded SSE2 files.
+  (`-O3 -march=native`); `make BUILD_DIR=build/portable NATIVE=0` keeps
+  the decoder on baseline `-march=x86-64`, which includes SSE2.
 - `make test` runs the decoder/encoder oracle gates; keep `TMPDIR` inside
   `build/test-artifacts/_tmp` for reproducible local validation.
 
@@ -88,31 +91,12 @@ Local snapshot after broadening the decoder gates:
 
 1. **Lock current-scope correctness first.** Keep all simple lossy VP8 corpora,
    including generated Commons WebPs, in the byte-exact YUV/PPM/PNG gates.
-2. **Format parity before speed:** implement multi-token partitions, then VP8X
+2. **Expand format parity:** implement multi-token partitions, then VP8X
    chunk iteration/metadata skipping, then alpha output policy.
 3. **Broader libwebp parity:** add VP8L lossless and animation only after
    still-image extended-container support is stable.
 4. **Speed work:** continue benchmarking only with frozen format/pixel gates, so
    performance changes cannot hide parity regressions.
-
-## Current speed snapshot
-
-Latest local Commons stage/core profile:
-
-- Command: `python3 scripts/profile_decode_stages.py --webp-glob 'images/commons/generated-webp/*.webp' --runs 5 --warmups 1 --out-dir build/profile/opt2-integrated-comparison-20260612T1420`
-- Corpus: 28 generated Commons WebPs, 378.031 MP per run.
-- Our cumulative throughput: `-yuv` 225.09 MP/s, `-yuvf` 186.26 MP/s,
-  `-ppm` 167.50 MP/s, `-png` 146.15 MP/s.
-- System libwebp core throughput: YUV no-filter 325.13 MP/s, YUV filtered
-  282.71 MP/s, RGB buffer 214.57 MP/s, RGB+PPM 215.64 MP/s.
-- Comparative PPM throughput: ffmpeg 76.55 MP/s, ImageMagick 101.16 MP/s.
-- Remaining largest local costs: token decode (~1.273 s), reconstruction
-  (~0.754 s), loopfilter (~0.311 s), RGB formatting (~0.235 s), and PNG
-  output delta from filtered YUV (~0.557 s) over the 378 MP corpus. PPM pixel writes
-  remain negligible at ~0.025 s.
-
-Treat these as local-machine guideposts, not portable absolute performance
-claims.
 
 ## Future work / roadmap ideas
 
@@ -210,17 +194,15 @@ scratch/output allocation.
 Current allocation hotspots:
 
 - input mapping: one read-only file mapping per input (`os_map_file_readonly`)
-- VP8 syntax storage: per-frame macroblock metadata and coefficient arrays in
-  `Vp8DecodedFrame`
+- VP8 syntax storage: per-frame macroblock metadata; frame-sized coefficient
+  arrays are used by buffered diagnostic paths, not by normal pixel output
 - token decode scratch: macroblock prediction records plus above/left contexts
-- reconstruction output: padded/cropped I420 images
-- RGB/PNG output scratch: two RGB scanlines and the PNG IDAT buffer
+- reconstruction output: a padded I420 image for normal output
+- RGB/PNG output scratch: batched RGB rows and the PNG IDAT buffer
 
-Low-risk cleanup already done: `Yuv420Image` now stores Y/U/V planes in one
-contiguous allocation while keeping the existing `y`, `u`, and `v` pointers.
-This preserves CLI simplicity and cuts two nolibc allocation mappings for each
-I420 image (3→1); reconstruction uses padded+cropped images, so the decode
-paths that reconstruct pixels now use 2 image allocations instead of 6.
+`Yuv420Image` stores Y/U/V planes in one contiguous allocation. Normal output
+uses the visible dimensions and padded strides directly instead of
+allocating a second cropped image.
 
 A libwebp-style reusable API should introduce an explicit context that owns
 grow-only scratch buffers:
@@ -244,7 +226,7 @@ release all backing storage. The first context-owned buffers to add are:
 
 1. `Vp8DecodedFrame` backing arrays sized by macroblock capacity.
 2. token scratch (`MbInfo`, above coefficient contexts, above b-modes).
-3. padded/cropped `Yuv420Image` storage sized by image capacity.
+3. padded `Yuv420Image` storage sized by image capacity.
 4. RGB row and PNG IDAT scratch buffers.
 
 Keep the CLI as a thin wrapper: single-file commands can create/free one context
@@ -257,7 +239,8 @@ cannot force unbounded context growth.
 Goal: run in more environments.
 
 - Extend the syscall-only build beyond Linux x86_64 (or add a portable freestanding layer).
-- Keep the normal libc build as the reference (easiest to debug and profile).
+- Keep portable codec algorithms distinct from platform-specific syscall and
+  SIMD implementations. The repository does not ship a libc decoder target.
 
 ---
 

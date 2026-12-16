@@ -24,7 +24,8 @@ Overall: ΔPSNR=-4.835 dB  ΔSSIM=-0.02999  bytes_ratio@SSIM=1.697
 - Experimental alternative: `--token-probs adaptive2`.
 - Current `bpred-rdo` defaults (used by the harness when you only pass `--loopfilter`): `--bpred-rdo-rate dry-run` and `--bpred-rdo-qscale-uv-ac 130` (plus `--bpred-rdo-quant ac-deadzone --bpred-rdo-ac-deadzone 70`).
 - Use `--mode bpred` when you want the simple baseline/reference path.
-- Use `--token-probs default` when you need the old bitstream behavior (e.g. `encoder_nolibc_ultra` parity).
+- Use `--token-probs default` to disable adaptive coefficient probabilities
+  in the B_PRED modes for a controlled comparison.
 
 Note: older log entries below sometimes mention the then-default `--mode bpred`.
 - Quick compare (prints both Overalls):
@@ -64,7 +65,8 @@ Reference = libwebp `cwebp -q Q` (via the harness).
 
 ### Fixed corpora
 
-- Corpus A (commons-hq, photos): `images/commons-hq/*.jpg`
+- Corpus A (commons-hq, photos): `images/commons-hq/*.jpg` is optional local
+  data, not a checked-in fixture.
 - Corpus B (commons “micro”, 3 classic images):
    - `images/commons/antpilla.jpg`
    - `images/commons/crane.jpg`
@@ -74,7 +76,9 @@ Reference = libwebp `cwebp -q Q` (via the harness).
 
 These are the commands to run after each change. They print the per-image summary and the `Overall:` line.
 
-Prereq: `LIBWEBP_BIN_DIR` must contain `cwebp` and `dwebp` (e.g. `$HOME/libwebp/examples`, or `/opt/homebrew/bin` if installed via Homebrew on macOS).
+Prerequisites: the [Linux x86-64 build](README.md#build), an image converter
+such as ImageMagick, and `cwebp` and `dwebp`. Set `LIBWEBP_BIN_DIR` if the
+oracle tools are not found automatically.
 
 Commons-hq (photos):
 
@@ -102,7 +106,7 @@ Optional: if you want an “old baseline path” comparison (not the default enc
 Goal: improve perceived quality / SSIM at a given size by better qindex→(level, sharpness, deltas) mapping.
 
 Change:
-- Modify `enc_vp8_loopfilter_from_qindex()` in [src/enc-m08_filter/enc_loopfilter.c](src/enc-m08_filter/enc_loopfilter.c).
+- Modify `enc_vp8_loopfilter_from_qindex()` in [src/encoder/enc_loopfilter.c](src/encoder/enc_loopfilter.c).
 
 What to try:
 - Adjust `filter_level` and `sharpness` bucket thresholds.
@@ -117,7 +121,7 @@ Acceptance:
 Goal: pick better predictors so residual energy drops (quality improves at same size, or bits drop at same quality).
 
 Change:
-- Work in the bpred-rdo decision loops in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c).
+- Work in the bpred-rdo decision loops in [src/encoder/enc_recon.c](src/encoder/enc_recon.c).
 
 What to try (one at a time):
 - Replace pixel-domain SSE with a transform-domain proxy (SATD / Hadamard) for candidate ranking.
@@ -132,7 +136,7 @@ Acceptance:
 Goal: better rate–distortion tradeoff (usually “smaller at same SSIM”).
 
 Change:
-- Update `rdo_lambda_from_qindex()` in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c), or add a deterministic alternative schedule.
+- Update `rdo_lambda_from_qindex()` in [src/encoder/enc_recon.c](src/encoder/enc_recon.c), or add a deterministic alternative schedule.
 
 What to try:
 - Piecewise schedules by qindex bucket (especially to behave better at low qualities).
@@ -150,8 +154,8 @@ Acceptance:
 Goal: make the rate estimate closer to real VP8 bit cost so decisions improve.
 
 Change area:
-- Encoder-side estimators and dry-run helpers: [src/enc-m07_tokens/enc_vp8_tokens.c](src/enc-m07_tokens/enc_vp8_tokens.c)
-- RDO integration: [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c)
+- Encoder-side estimators and dry-run helpers: [src/encoder/enc_vp8_tokens.c](src/encoder/enc_vp8_tokens.c)
+- RDO integration: [src/encoder/enc_recon.c](src/encoder/enc_recon.c)
 
 What to try:
 - Improve mode signaling cost modeling (use entropy-coded bit estimates consistently).
@@ -170,8 +174,8 @@ Acceptance:
 Goal: spend bits where SSIM benefits most.
 
 Change:
-- Quant step selection/scaling in [src/enc-m06_quant/enc_quant.c](src/enc-m06_quant/enc_quant.c) and [src/enc-m06_quant/enc_quality_table.c](src/enc-m06_quant/enc_quality_table.c).
-- bpred-rdo-only knobs are applied during analysis in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c).
+- Quant step selection/scaling in [src/encoder/enc_quant.c](src/encoder/enc_quant.c) and [src/encoder/enc_quality_table.c](src/encoder/enc_quality_table.c).
+- bpred-rdo-only knobs are applied during analysis in [src/encoder/enc_recon.c](src/encoder/enc_recon.c).
 
 What to try:
 - Split tuning for DC vs AC (already supported by flags); try small deltas around 100.
@@ -190,7 +194,7 @@ Acceptance:
 Goal: reduce entropy coding overhead without changing reconstruction.
 
 Change:
-- Probability update logic and selection is in [src/enc-m07_tokens/enc_vp8_tokens.c](src/enc-m07_tokens/enc_vp8_tokens.c).
+- Probability update logic and selection is in [src/encoder/enc_vp8_tokens.c](src/encoder/enc_vp8_tokens.c).
 
 What to try:
 - Iterate on `adaptive2` heuristics (prior strengths, min sample thresholds, update savings vs overhead model).
@@ -209,7 +213,7 @@ Acceptance:
 - Make changes **one lever at a time**.
 - Always keep:
   - `make test` green (correctness + determinism + no-regression gate)
-  - `encoder_nolibc_ultra` parity (already enforced)
+  - byte-stable output for unchanged encoder settings and manifests
 - Measure improvements using a fixed harness and write down results.
 
 ## Tooling (what we already have)
@@ -247,19 +251,9 @@ These runs match the larger-photo benchmarks we’ve been using for recent tunin
 
 Fixed corpora:
 
-- Photo corpus A (commons-hq, 12):
-   - [images/commons-hq/commons-00047.jpg](images/commons-hq/commons-00047.jpg)
-   - [images/commons-hq/commons-00068.jpg](images/commons-hq/commons-00068.jpg)
-   - [images/commons-hq/commons-00080.jpg](images/commons-hq/commons-00080.jpg)
-   - [images/commons-hq/commons-00087.jpg](images/commons-hq/commons-00087.jpg)
-   - [images/commons-hq/commons-00161.jpg](images/commons-hq/commons-00161.jpg)
-   - [images/commons-hq/commons-00165.jpg](images/commons-hq/commons-00165.jpg)
-   - [images/commons-hq/commons-00179.jpg](images/commons-hq/commons-00179.jpg)
-   - [images/commons-hq/commons-00188.jpg](images/commons-hq/commons-00188.jpg)
-   - [images/commons-hq/commons-00204.jpg](images/commons-hq/commons-00204.jpg)
-   - [images/commons-hq/commons-00209.jpg](images/commons-hq/commons-00209.jpg)
-   - [images/commons-hq/commons-00232.jpg](images/commons-hq/commons-00232.jpg)
-   - [images/commons-hq/commons-00256.jpg](images/commons-hq/commons-00256.jpg)
+- Photo corpus A (12 optional local files): `images/commons-hq/commons-NNNNN.jpg`
+  with IDs `00047`, `00068`, `00080`, `00087`, `00161`, `00165`, `00179`,
+  `00188`, `00204`, `00209`, `00232`, and `00256`.
 
 - Micro corpus B (3 classic images):
    - [images/commons/antpilla.jpg](images/commons/antpilla.jpg)
@@ -301,7 +295,7 @@ We want to move these metrics in the right direction:
    - Command:
      - `MODE=bpred` baseline (already done)
      - Add a loopfilter variant by running:
-          - our side (explicit baseline mode): `./encoder --mode bpred --loopfilter ...`
+          - our side (explicit baseline mode): `./build/encoder --mode bpred --loopfilter ...`
        - (if needed, extend `scripts/enc_vs_cwebp_quality.sh` to optionally pass `--loopfilter`)
 
 Implementation touchpoints:
@@ -329,9 +323,9 @@ Hypothesis: our images look blocky/harsh relative to libwebp; loop filtering is 
      - Tune `filter_level` and `sharpness` first; keep deltas simple.
 
 Implementation touchpoints:
-- qindex→params mapping: `src/enc-m08_filter/enc_loopfilter.c` (`enc_vp8_loopfilter_from_qindex`).
+- qindex→params mapping: `src/encoder/enc_loopfilter.c` (`enc_vp8_loopfilter_from_qindex`).
 - Header plumbing into VP8 stream: `src/encoder_main.c` uses `enc_vp8_build_keyframe_*_ex(..., &lf, ...)`.
-- Bitstream writer consumes params here: `src/enc-m07_tokens/enc_vp8_tokens.c` (writes simple/level/sharpness/lfdelta).
+- Bitstream writer consumes params here: `src/encoder/enc_vp8_tokens.c` (writes simple/level/sharpness/lfdelta).
 
 3) Measure:
    - Re-run the standard comparison command and record the new summary.
@@ -370,7 +364,7 @@ Deliverable:
 
 Implementation touchpoints:
 - Encode entrypoints (in-loop recon):
-   - `src/enc-m08_recon/enc_recon.c`
+   - `src/encoder/enc_recon.c`
       - `enc_vp8_encode_dc_pred_inloop()`
       - `enc_vp8_encode_i16x16_sad_inloop()` / `enc_vp8_encode_i16x16_uv_sad_inloop()`
       - `enc_vp8_encode_bpred_uv_sad_inloop()`
@@ -478,7 +472,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
       - micro:      Overall bytes_ratio@SSIM=1.074 (neutral)
    - Conclusion: keep `adaptive` as default; keep `adaptive2` opt-in. The prior-strength tweak is promising but small; leave it as an opt-in knob unless it holds up on broader corpora.
 
-- 2026-01-10 consolidated baseline + experiments (512/1024px QS 40/60/80 MODE=bpred-rdo; corpora: [images/commons-hq/README.md](images/commons-hq/README.md) + 3-image micro):
+- 2026-01-10 consolidated baseline + experiments (512/1024px QS 40/60/80 MODE=bpred-rdo; corpora: local commons-hq photos + 3-image micro):
    - Baseline at the start of the iteration (`OURS_FLAGS="--loopfilter"`):
       - commons-hq (12): Overall: ΔPSNR=-0.642 dB  ΔSSIM=-0.00769  bytes_ratio@SSIM=1.149
       - micro corpus (3): Overall: ΔPSNR=-0.443 dB  ΔSSIM=-0.00492  bytes_ratio@SSIM=1.100
@@ -503,7 +497,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
    - Overall: ΔPSNR=-5.645 dB  ΔSSIM=-0.02894  bytes_ratio@SSIM=1.694
 
 - 2026-01-10 loopfilter param mapping v1 (qindex→level/sharpness):
-   - Implemented a new deterministic piecewise mapping in [src/enc-m08_filter/enc_loopfilter.c](src/enc-m08_filter/enc_loopfilter.c).
+   - Implemented a new deterministic piecewise mapping in [src/encoder/enc_loopfilter.c](src/encoder/enc_loopfilter.c).
    - Updated the pinned header-field gate in [scripts/enc_m10_loopfilter_expected.txt](scripts/enc_m10_loopfilter_expected.txt).
    - Sanity metrics on the in-repo synthetic corpus (30 images, q=75, `LOOPFILTER=1`), comparing *new mapping* vs *previous mapping*:
       - Mean ΔPSNR_RGB: -0.011795 dB
@@ -511,7 +505,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
    - Conclusion: essentially neutral on this corpus; needs tuning on natural images via `enc_vs_cwebp_quality.sh`.
 
 - 2026-01-10 loopfilter param mapping v2 (slightly stronger levels for mid/high qindex):
-   - Change: in [src/enc-m08_filter/enc_loopfilter.c](src/enc-m08_filter/enc_loopfilter.c), add `level += 1` at qindex ≥32, ≥64, ≥96 (sharpness still 0).
+   - Change: in [src/encoder/enc_loopfilter.c](src/encoder/enc_loopfilter.c), add `level += 1` at qindex ≥32, ≥64, ≥96 (sharpness still 0).
    - Results vs libwebp (512/1024px QS 40/60/80, `MODE=bpred-rdo`, `OURS_FLAGS="--loopfilter"`):
       - commons-hq (12): Overall: ΔPSNR=-1.394 dB  ΔSSIM=-0.00755  bytes_ratio@SSIM=1.127 (prev 1.131)
       - micro corpus (3): Overall: ΔPSNR=-1.002 dB  ΔSSIM=-0.00445  bytes_ratio@SSIM=1.083 (unchanged)
@@ -543,9 +537,9 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
 
 - 2026-01-10 Experiment 4: mode signaling cost modeling (`--bpred-rdo-signal entropy`):
    - Motivation: make the RDO “rate” term include a more realistic cost for signaling intra modes (beyond the dry-run coeff token bitcount).
-   - Implementation notes (in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c)):
+   - Implementation notes (in [src/encoder/enc_recon.c](src/encoder/enc_recon.c)):
       - Keep the tuned proxy cost for per-subblock 4x4 bpred modes (bmode). Entropy-based per-subblock signaling caused large regressions.
-      - For macroblock y-mode and UV 8x8 mode, `--bpred-rdo-signal entropy` uses the existing bool-coder bit estimators from [src/enc-m07_tokens/enc_vp8_tokens.c](src/enc-m07_tokens/enc_vp8_tokens.c), but as a **relative** cost (delta vs the cheapest symbol in that tree) to avoid adding a constant penalty to all modes.
+      - For macroblock y-mode and UV 8x8 mode, `--bpred-rdo-signal entropy` uses the existing bool-coder bit estimators from [src/encoder/enc_vp8_tokens.c](src/encoder/enc_vp8_tokens.c), but as a **relative** cost (delta vs the cheapest symbol in that tree) to avoid adding a constant penalty to all modes.
    - Results vs libwebp (512/1024px QS 40/60/80, `MODE=bpred-rdo`):
       - Baseline (`OURS_FLAGS="--loopfilter"`):
          - commons-hq (12): Overall bytes_ratio@SSIM=1.127
@@ -575,15 +569,15 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
    - Conclusion: `--bpred-rdo-qscale-uv-ac 130` looks like a small but consistent win on these two corpora; promote it to the new default.
 
 - 2026-01-10 Step 2 (bpred mode selection):
-   - Tried switching B_PRED (4x4) and UV (8x8) selection from SAD → pixel-domain SSE in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c).
+   - Tried switching B_PRED (4x4) and UV (8x8) selection from SAD → pixel-domain SSE in [src/encoder/enc_recon.c](src/encoder/enc_recon.c).
    - Result: `make test` caught regressions via `enc_quality_check.sh` (so this is **not** enabled by default).
    - Follow-up: added an **experimental** mode `--mode bpred-rdo` that is quantization-aware:
       - For each candidate predictor mode, it simulates `ftransform → quantize → dequant → inverse → reconstruct` and scores SSE vs original.
       - At the time, the default mode was still `--mode bpred` and all tests stayed green (today default is `--mode bpred-rdo`).
    - Files:
-      - [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c) (new `enc_vp8_encode_bpred_uv_rdo_inloop()`)
+      - [src/encoder/enc_recon.c](src/encoder/enc_recon.c) (new `enc_vp8_encode_bpred_uv_rdo_inloop()`)
       - [src/encoder_main.c](src/encoder_main.c) (new `--mode bpred-rdo`)
-      - [src/enc-m08_recon/enc_recon.h](src/enc-m08_recon/enc_recon.h) (new entrypoint)
+      - [src/encoder/enc_recon.h](src/encoder/enc_recon.h) (new entrypoint)
    - Quick spot-check at q=75 on a few `images/png-in/*` (baseline `bpred` vs `bpred-rdo`):
       - blockcheck2_16x16_255_000_000_000_255_000.png: PSNR_RGB 7.58 → 10.50, SSIM_Y 0.386 → 0.998
       - checker_16x16_017_034_051_254_253_252.png:     PSNR_RGB 31.65 → 33.56, SSIM_Y 0.99951 → 0.99993
@@ -618,8 +612,8 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
       - Conclusion: `mul=10 div=1` is neutral-to-slightly-better on photo corpora without regressing the general `images/commons` set; make it the new default.
    - Files:
       - [src/encoder_main.c](src/encoder_main.c)
-      - [src/enc-m08_recon/enc_recon.h](src/enc-m08_recon/enc_recon.h)
-      - [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c)
+      - [src/encoder/enc_recon.h](src/encoder/enc_recon.h)
+      - [src/encoder/enc_recon.c](src/encoder/enc_recon.c)
 
 - 2026-01-10 `bpred-rdo` tuning knob: experimental quant tweak (AC deadzone):
    - New flag (only affects `--mode bpred-rdo`): `--bpred-rdo-quant <default|ac-deadzone>`.
@@ -640,7 +634,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
       - Conclusion: @70% is a consistent size win on photo corpora; update the `bpred-rdo` default.
 
 - 2026-01-10 `bpred-rdo` tuning harness + new photo corpus:
-   - Added a small, photo-heavy in-repo corpus: [images/commons-hq/README.md](images/commons-hq/README.md)
+   - Used a small, photo-heavy local corpus in `images/commons-hq/`.
    - Added fast iteration harnesses:
       - `scripts/enc_bpred_rdo_local_fast.sh` (local-only: ours encode + ours decode + metrics)
       - `scripts/enc_bpred_rdo_tune.sh` (vs libwebp: wraps `enc_vs_cwebp_quality.sh`)
@@ -666,7 +660,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
 - 2026-01-10 `bpred-rdo` RDO-lite v3 (improved $R$ proxy: include coefficient magnitude, not just nnz):
    - Change: updated the cheap rate proxy to better correlate with actual token cost by using a small log2-like magnitude binning.
    - Files:
-      - [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c)
+      - [src/encoder/enc_recon.c](src/encoder/enc_recon.c)
    - Results vs libwebp (256px QS 40/60/80, `OURS_FLAGS="--loopfilter"`, `bpred-rdo` defaults at the time mul=2/div=1):
       - Commons HQ (12 photos): Overall: ΔPSNR=-8.532 dB  ΔSSIM=-0.05651  bytes_ratio@SSIM=1.759
       - Default micro corpus (5 mixed): Overall: ΔPSNR=-7.924 dB  ΔSSIM=-0.04283  bytes_ratio@SSIM=1.774
@@ -699,7 +693,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
       - `scripts/analyze_ppm_zebra.py`: per-column mean ΔY (and phase stats at period=16), plus coarse RGB/Cb/Cr deltas.
       - `scripts/ppm_to_png.py`: convert PPM→PNG and generate luma-diff heatmaps.
    - Mitigation experiment (kept in experimental `--mode bpred-rdo` only to keep baseline gates stable):
-      - Add a small DC-only post-quant refinement during mode evaluation in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c).
+      - Add a small DC-only post-quant refinement during mode evaluation in [src/encoder/enc_recon.c](src/encoder/enc_recon.c).
       - Tries DC deltas in [-1..+1] and accepts only if it improves a boundary-weighted SSE score.
    - Result on the repro case: `bpred-rdo` reduces global luma bias substantially vs baseline (and reduces bottom-third brightening), while `make test` remains green because baseline `bpred` is unchanged.
 
@@ -729,7 +723,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
    - Result: no measurable change on the 3-image set and no change in the commons-hq Overall at the current defaults, so we keep it but it’s not a win by itself.
 
 - 2026-01-10 Step 2 continuation: tried a more token-like residual rate proxy (regressed; reverted):
-   - Change: modified `rdo_rate_proxy4x4()` in [src/enc-m08_recon/enc_recon.c](src/enc-m08_recon/enc_recon.c) to be zigzag/EOB/zero-run aware (closer to the VP8 token stream structure).
+   - Change: modified `rdo_rate_proxy4x4()` in [src/encoder/enc_recon.c](src/encoder/enc_recon.c) to be zigzag/EOB/zero-run aware (closer to the VP8 token stream structure).
    - Result: large regressions on the 3-image baseline set even after re-tuning $\lambda$.
       - Example (256px QS 40/60/80, `OURS_FLAGS="--loopfilter"`, `MODE=bpred-rdo`, `mul=6 div=1`): Overall: ΔPSNR=-6.804 dB  ΔSSIM=-0.03453  bytes_ratio@SSIM=1.756
       - This is much worse than the previous magnitude-only proxy at the same knobs: Overall: ΔPSNR=-3.571 dB  ΔSSIM=-0.01527  bytes_ratio@SSIM=1.421
@@ -767,7 +761,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
       - `MODE=bpred-rdo`: Overall: ΔPSNR=-0.718 dB  ΔSSIM=-0.00501  bytes_ratio@SSIM=1.233
 
 - 2026-01-10 loopfilter param mapping v2 (aligned to libwebp defaults):
-   - Updated [src/enc-m08_filter/enc_loopfilter.c](src/enc-m08_filter/enc_loopfilter.c) to better match `cwebp`’s default keyframe loopfilter fields (notably `sharpness=0` and lower `level` for most qindex values).
+   - Updated [src/encoder/enc_loopfilter.c](src/encoder/enc_loopfilter.c) to better match `cwebp`’s default keyframe loopfilter fields (notably `sharpness=0` and lower `level` for most qindex values).
    - Updated the pinned header-field gate in [scripts/enc_m10_loopfilter_expected.txt](scripts/enc_m10_loopfilter_expected.txt).
    - Rerun vs libwebp on larger Commons/Commons-HQ (512/1024px QS 40/60/80, `OURS_FLAGS="--loopfilter"`):
       - `images/commons/*.{jpg,png}`:
@@ -781,8 +775,8 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
 - 2026-01-10 Step 5 (token coding efficiency): adaptive coefficient probabilities (experimental flag)
    - Implemented `--token-probs <default|adaptive|adaptive2>` in [src/encoder_main.c](src/encoder_main.c).
    - Added keyframe coefficient probability adaptation (counts token branches, emits selective prob updates, then encodes tokens using the updated tables):
-      - [src/enc-m07_tokens/enc_vp8_tokens.c](src/enc-m07_tokens/enc_vp8_tokens.c)
-      - [src/enc-m07_tokens/enc_vp8_tokens.h](src/enc-m07_tokens/enc_vp8_tokens.h)
+      - [src/encoder/enc_vp8_tokens.c](src/encoder/enc_vp8_tokens.c)
+      - [src/encoder/enc_vp8_tokens.h](src/encoder/enc_vp8_tokens.h)
    - Safety: `make test` stays green; default output unchanged unless the flag is used.
    - Vs libwebp on larger Commons/Commons-HQ with `OURS_FLAGS="--loopfilter --token-probs adaptive"` (512/1024px QS 40/60/80):
       - `images/commons/*.{jpg,png}`:
@@ -795,7 +789,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
 
 - 2026-01-10 Step 5 follow-up: make adaptive coeff probs more stable
    - Change: added simple smoothing/prior toward default probs and ignored tiny prob changes to reduce overfitting/noisy updates in `--token-probs adaptive`.
-   - File: [src/enc-m07_tokens/enc_vp8_tokens.c](src/enc-m07_tokens/enc_vp8_tokens.c)
+   - File: [src/encoder/enc_vp8_tokens.c](src/encoder/enc_vp8_tokens.c)
    - Safety: `make test` stays green; still opt-in.
    - Sanity run vs libwebp on the default micro corpus (5 images, 512/1024px QS 40/60/80, `OURS_FLAGS="--loopfilter --token-probs adaptive"`):
       - `MODE=bpred`:     Overall: ΔPSNR=-9.049 dB  ΔSSIM=-0.04631  bytes_ratio@SSIM=1.722
@@ -804,7 +798,7 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
 - 2026-01-10 Step 5 (token coding efficiency): mb_skip_coeff signaling + token omission (experimental flag)
    - Added `--mb-skip` (opt-in) in [src/encoder_main.c](src/encoder_main.c).
    - Encoder now can signal per-macroblock `mb_skip_coeff` in partition 0 and omit coefficient tokens for macroblocks that are fully zero.
-   - Implementation: [src/enc-m07_tokens/enc_vp8_tokens.c](src/enc-m07_tokens/enc_vp8_tokens.c)
+   - Implementation: [src/encoder/enc_vp8_tokens.c](src/encoder/enc_vp8_tokens.c)
    - Safety: `make test` stays green; default output unchanged unless `--mb-skip` is used.
    - TODO: benchmark impact on `bytes_ratio@SSIM` alongside `--token-probs adaptive`.
 
@@ -814,4 +808,5 @@ Optional tuning knobs (for quick A/B experiments; defaults are unchanged unless 
    - Change: set encoder default to `--token-probs adaptive` because it consistently improves `bytes_ratio@SSIM` vs libwebp on large photo corpora.
    - Files:
       - [src/encoder_main.c](src/encoder_main.c)
-      - [scripts/enc_ultra_parity_check.sh](scripts/enc_ultra_parity_check.sh) (now pins `--token-probs default` for parity)
+      - The former `enc_ultra_parity_check.sh` pinned `--token-probs default`
+        for the old cross-build parity check. See [cleanup.md](cleanup.md).

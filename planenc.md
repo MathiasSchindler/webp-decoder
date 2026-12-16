@@ -1,8 +1,9 @@
 # Encoder plan / status (PNG → lossy WebP VP8)
 
-Date: 2026-01-08
-
-This file is a *living* incremental plan for adding a **lossy WebP encoder** (VP8 key-frame) to this repository.
+Started 2026-01-08. This is the implementation status and milestone record for
+the [lossy WebP encoder](README.md#encode-png). The completed milestones below
+retain their original acceptance criteria; [features.md](features.md) covers
+outstanding work and [encoder.md](encoder.md) covers quality tuning.
 
 Design philosophy (same as the decoder work):
 
@@ -12,7 +13,8 @@ Design philosophy (same as the decoder work):
 
 Implementation constraint:
 
-- **C (C11)**, **no external libraries**. Using the standard C library is fine for now.
+- **C11**, no external runtime libraries or standard C library. The current
+  encoder is a Linux x86-64 syscall-only binary; test tools are separate.
 
 Important note up front: a practical encoder will not be bit-identical to libwebp unless we intentionally clone libwebp’s heuristics. Our oracle strategy is therefore:
 
@@ -23,22 +25,21 @@ Important note up front: a practical encoder will not be bit-identical to libweb
 
 ---
 
-## Initial scope (keep it narrow)
+## Current scope
 
-Target a first working encoder that can:
+- Input: non-interlaced 8- or 16-bit grayscale or RGB PNG, with or without
+  alpha. The decoder expands grayscale to RGB and takes the high byte of
+  16-bit samples; the encoder ignores alpha.
+- Output: simple lossy WebP (`RIFF`/`WEBP` + one `VP8 ` chunk), with one
+  key frame, one token partition, and no segmentation.
+- Implemented modes: `dc`, `i16`, `bpred`, and the default `bpred-rdo`.
+  Adaptive coefficient probabilities are enabled by default in the
+  B_PRED modes; loopfilter signaling is opt-in.
 
-- Input: **PNG** (start with 8-bit RGB/RGBA; alpha ignored initially)
-- Output: **simple lossy WebP** (`RIFF`/`WEBP` + one `VP8 ` chunk)
-- Encode: **VP8 key frames only**, a single frame
-- Start with:
-  - no segmentation
-  - no multiple token partitions (use `Total partitions: 1`)
-  - simplest mode decisions (even “always DC_PRED” initially)
-
-Out of scope for v0:
+Not implemented:
 
 - `VP8X` / metadata chunks (`ICCP`/`EXIF`/`XMP`)
-- Alpha (`ALPH`) and transparent PNG handling
+- Alpha output (`ALPH`) and input compositing
 - Animation
 - Lossless (`VP8L`)
 - Inter frames
@@ -58,42 +59,27 @@ This project is intentionally “oracle-driven” and test-gated.
 
 ## Tooling contracts (encoder CLI)
 
-Current CLI (can evolve):
+Current CLI:
 
-- `./encoder <in.png> <out.webp>` encodes lossy VP8 (defaults: `--q 75`, `--mode bpred-rdo`)
-- `./encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
-- `./encoder --loopfilter <in.png> <out.webp>` opt-in: writes loopfilter header params (derived deterministically from qindex)
+- `./build/encoder <in.png> <out.webp>` encodes lossy VP8 (defaults: `--q 75`, `--mode bpred-rdo`)
+- `./build/encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
+- `./build/encoder --loopfilter <in.png> <out.webp>` opt-in: writes loopfilter header params (derived deterministically from qindex)
 
 Use `--mode bpred` for the simple baseline.
 
 Notes:
 
 - The encoder is intended to be *valid* and deterministic; it is not expected to match libwebp (`cwebp`) heuristics.
-- Keeping a top-level `encoder` binary helps keep dependency surfaces small.
+- Run `./build/encoder` without arguments for the tuning options.
 
 ---
 
 ## Repo layout (encoder-only modules)
 
-To keep encoder work cleanly separated from the decoder, encoder code should live under its own module tree.
-
-Proposed layout:
-
-- `src/enc-m00_png/` — PNG input decoding (encoder input side)
-- `src/enc-m01_riff/` — WebP RIFF/container writing (RFC 9649)
-- `src/enc-m02_vp8_bitwriter/` — bit writer + VP8 boolean entropy encoder
-- `src/enc-m03_vp8_headers/` — VP8 uncompressed/header fields (key-frame)
-- `src/enc-m04_yuv/` — RGB→YUV420 + padding/cropping helpers
-- `src/enc-m05_intra/` — intra prediction + forward transforms
-- `src/enc-m06_quant/` — quantization tables + `-q` mapping
-- `src/enc-m07_tokens/` — tokenization + entropy coding into partitions
-- `src/enc-m08_filter/` — loopfilter param selection
-- `src/enc-m09_seg/` — segmentation (optional)
-
-Shared helpers can still live in `src/common/` (endian helpers, small alloc, etc.), but the intent is:
-
-- No shared VP8-specific implementation files between encoder and decoder.
-- If we reuse anything, it’s narrow primitives, not codec logic.
+The [source map](src/README.md) is canonical. The CLI lives in
+[`src/encoder_main.c`](src/encoder_main.c) and most encoder code in
+[`src/encoder/`](src/encoder/). Common VP8 prediction, inverse transforms, and
+quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 
 ---
 
@@ -101,20 +87,20 @@ Shared helpers can still live in `src/common/` (endian helpers, small alloc, etc
 
 | # | Milestone | Status | Primary module |
 |---:|---|---|---|
-| 0 | PNG reader (minimal subset) | Done | `src/enc-m00_png/` |
-| 1 | WebP container writer | Done | `src/enc-m01_riff/` |
-| 2 | VP8 bit/bool writer primitives | Done | `src/enc-m02_vp8_bitwriter/` |
-| 3 | Minimal VP8 key frame (solid 16×16) | Done | `src/enc-m03_vp8_headers/` |
-| 4 | Arbitrary dimensions + padding/cropping | Done | `src/enc-m04_yuv/` |
-| 5 | RGB→YUV420 (deterministic) | Done | `src/enc-m04_yuv/` |
-| 6 | Intra predict (DC only) + forward transform | Done | `src/enc-m05_intra/` |
-| 7 | Quantization + `-q` mapping | Done | `src/enc-m06_quant/` |
-| 8 | Token encoding (non-zero coeffs) | Done | `src/enc-m07_tokens/` |
-| 9 | Mode decisions (SAD chooser) + in-loop recon | Done (I16 + UV + B_PRED) | `src/enc-m05_intra/` |
-| 10 | Loopfilter params (header) | Done (opt-in header params) | `src/enc-m08_filter/` |
-| 11 | Segmentation (optional) | Not started | `src/enc-m09_seg/` |
-| 12 | Token partitions > 1 | Not started | `src/enc-m07_tokens/` |
-| 13 | `VP8X` + metadata chunks | Not started | `src/enc-m01_riff/` |
+| 0 | PNG reader (minimal subset) | Done | `src/encoder/enc_png.c` |
+| 1 | WebP container writer | Done | `src/encoder/enc_riff.c` |
+| 2 | VP8 bit/bool writer primitives | Done | `src/encoder/enc_bool.c` |
+| 3 | Minimal VP8 key frame (solid 16×16) | Done | `src/encoder/enc_vp8_miniframe.c` |
+| 4 | Arbitrary dimensions + padding/cropping | Done | `src/encoder/enc_pad.c` |
+| 5 | RGB→YUV420 (deterministic) | Done | `src/encoder/enc_rgb_to_yuv.c` |
+| 6 | Intra predict (DC only) + forward transform | Done | `src/encoder/enc_intra_dc.c`, `src/encoder/enc_transform.c` |
+| 7 | Quantization + `-q` mapping | Done | `src/encoder/enc_quant.c` |
+| 8 | Token encoding (non-zero coeffs) | Done | `src/encoder/enc_vp8_tokens.c` |
+| 9 | Mode decisions + in-loop recon | Done (I16, B_PRED and B_PRED RDO) | `src/encoder/enc_recon.c` |
+| 10 | Loopfilter params (header) | Done (opt-in header params) | `src/encoder/enc_loopfilter.c` |
+| 11 | Segmentation (optional) | Not started | `src/encoder/enc_vp8_tokens.c` |
+| 12 | Token partitions > 1 | Not started | `src/encoder/enc_vp8_tokens.c` |
+| 13 | `VP8X` + metadata chunks | Not started | `src/encoder/enc_riff.c` |
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
 | 15 | Lossless (`VP8L`) | Not started | (new module) |
 | 16 | Hardening/fuzzing | Not started | cross-cutting |
@@ -134,19 +120,22 @@ Use existing data folders:
 
 ## Oracle tools
 
-- `../../libwebp/examples/cwebp` (encode oracle)
-- `../../libwebp/examples/dwebp` (decode oracle)
-- `../../libwebp/examples/webpinfo` (container/bitstream inspection)
+- `cwebp` (comparison encoder)
+- `dwebp` (decode oracle)
+- `webpinfo` (container/bitstream inspection)
+
+Set `LIBWEBP_BIN_DIR` if they are not found by
+[the test scripts](scripts/README.md).
 
 Additionally, use our own decoder as a cross-check:
 
-- `./decoder -png out.webp out.png` should succeed for encoded files
+- `./build/decoder -png out.webp out.png` should succeed for encoded files
 
 ---
 
 ## Milestones (incremental and test-gated)
 
-### M0 — Scaffolding + PNG reader (`src/enc-m00_png/`)
+### M0 — Scaffolding + PNG reader (`src/encoder/enc_png.c`)
 
 Goal: reliably load PNG input into RGB(A) buffers.
 
@@ -170,7 +159,7 @@ Notes (current behavior):
 
 - Supports common real-world dynamic-Huffman PNGs (zlib/DEFLATE) and propagates meaningful `errno` values on failure.
 
-### M1 — WebP container writer (RFC 9649) (`src/enc-m01_riff/`)
+### M1 — WebP container writer (RFC 9649) (`src/encoder/enc_riff.c`)
 
 Goal: write a correct RIFF/WebP container with a placeholder `VP8 ` chunk.
 
@@ -186,7 +175,7 @@ Tests:
 - `scripts/enc_m01_webp_container_smoke.sh` (wraps existing `images/webp/*.webp` VP8 payloads and validates with `webpinfo`)
 - Size fields match actual file length
 
-### M2 — VP8 bit writer + boolean entropy encoder (`src/enc-m02_vp8_bitwriter/`)
+### M2 — VP8 bit writer + boolean entropy encoder (`src/encoder/enc_bool.c`)
 
 Goal: implement the VP8 bit writer + boolean entropy *encoder*.
 
@@ -221,7 +210,7 @@ Strategy:
 - Start with a **single macroblock** (16×16) and then generalize.
 - Use the simplest prediction choices and zero AC coefficients.
 
-Primary modules: `src/enc-m03_vp8_headers/`, `src/enc-m07_tokens/`
+Primary modules: `src/encoder/enc_vp8_miniframe.c`, `src/encoder/enc_vp8_tokens.c`
 
 Implement (VP8 essentials only):
 
@@ -243,7 +232,7 @@ Deliverable artifact:
 
 ### M4 — Generalize to arbitrary dimensions (still simple modes)
 
-Primary module: `src/enc-m04_yuv/`
+Primary module: `src/encoder/enc_pad.c`
 
 Goal: handle arbitrary width/height with macroblock padding/cropping rules.
 
@@ -258,11 +247,11 @@ Implement:
 Tests:
 
 - `scripts/enc_m04_miniframe_check.sh` (generates a few sizes, decodes via our decoder, hashes RGB bytes)
-- Manual spot check: `make enc_m04_miniframe && ./build/enc_m04_miniframe 31 9 out.webp && ./decoder -png out.webp out.png`
+- Manual spot check: `make enc_m04_miniframe && ./build/enc_m04_miniframe 31 9 out.webp && ./build/decoder -png out.webp out.png`
 
 ### M5 — RGB → YUV420 conversion (spec-consistent)
 
-Primary module: `src/enc-m04_yuv/`
+Primary module: `src/encoder/enc_rgb_to_yuv.c`
 
 Goal: convert input RGB to YUV420 with stable, defined rounding.
 
@@ -284,7 +273,7 @@ Tests:
 
 ### M6 — Intra prediction (DC only) + forward transforms
 
-Primary module: `src/enc-m05_intra/`
+Primary modules: `src/encoder/enc_intra_dc.c`, `src/encoder/enc_transform.c`
 
 Goal: for each block, compute residual = (input - predictor) and run the forward transforms.
 
@@ -305,7 +294,7 @@ Tests:
 
 ### M7 — Quantization + `-q` mapping
 
-Primary module: `src/enc-m06_quant/`
+Primary module: `src/encoder/enc_quant.c`
 
 Goal: introduce quantization without mixing in mode decisions.
 
@@ -325,7 +314,7 @@ Tests:
 
 ### M8 — Token encoding for non-zero coeffs
 
-Primary module: `src/enc-m07_tokens/`
+Primary module: `src/encoder/enc_vp8_tokens.c`
 
 Goal: support real images (not just “all EOB”).
 
@@ -350,7 +339,7 @@ Deterministic gate:
 
 ### M9 — Mode decisions (still simple, deterministic)
 
-Primary module: `src/enc-m05_intra/`
+Primary module: `src/encoder/enc_recon.c`
 
 Goal: improve quality without exploding complexity.
 
@@ -375,7 +364,7 @@ Tests:
 
 ### M10 — Loop filter parameter selection
 
-Primary module: `src/enc-m08_filter/`
+Primary module: `src/encoder/enc_loopfilter.c`
 
 Goal: set loop filter header fields sensibly.
 
@@ -390,7 +379,7 @@ Tests:
 
 ### M11 — Segmentation (optional but powerful)
 
-Primary module: `src/enc-m09_seg/`
+Primary module: `src/encoder/enc_vp8_tokens.c`
 
 Goal: support segmentation to allocate bits where needed.
 
@@ -432,22 +421,9 @@ Goal: make the encoder safe and deterministic.
 
 ---
 
-## Proposed scripts (mirroring decoder workflow)
+## Current regression suite
 
-- `scripts/e0_png_decode_smoke.sh` — PNG read sanity + hashes
-- `scripts/e1_webp_container_smoke.sh` — container structure checks via `webpinfo`
-- `scripts/e2_encode_solid_roundtrip.sh` — exact round-trip for constant images
-- `scripts/e3_encode_corpus_metrics.sh` — PSNR/SSIM manifests and regression checks
-
----
-
-## Open questions (we should decide early)
-
-These decisions shape the plan:
-
-1) Do we want a *minimal* encoder (small, spec-correct) or a *useful* encoder (reasonable quality)?
-2) Target quality interface:
-   - libwebp-like `-q` mapping, or raw VP8 quant indices exposed?
-3) For early milestones, should we encode only 16×16 / macroblock-aligned images first, or go straight to arbitrary dimensions?
-
-If you answer (1) with “minimal first”, I’d start M2 with a fixed 16×16 solid-color encoder that is trivially verifiable, and only then generalize.
+[`make test`](scripts/README.md#running-everything) runs the milestone gates
+listed in [`scripts/run_all.sh`](scripts/run_all.sh). Use the
+[quality guardrail](quality.md) to check heuristic changes and
+[features.md](features.md) for new format work.

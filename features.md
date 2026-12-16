@@ -6,7 +6,7 @@ This document proposes the next **basic functionality milestones** for the lossy
 
 Guiding constraints
 
-- C11, no external libraries.
+- C11, no external runtime libraries or standard C library.
 - Deterministic output (the repo’s core workflow is manifest-gated regressions).
 - Prefer incremental “milestone” modules and `scripts/enc_mXX_*.sh` gates.
 - Primary correctness oracle remains: `webpinfo`, `dwebp`, and our decoder.
@@ -16,15 +16,14 @@ Repo/testing reality (post-cleanup)
 - `make test` runs `scripts/run_all.sh` and enforces a stable gate order.
 - Oracle tools are resolved via `LIBWEBP_BIN_DIR`.
 - Script temp outputs live under `build/test-artifacts/<script>/`.
-- Ultra parity is enforced: `encoder` and `encoder_nolibc_ultra` are expected to be byte-identical for the parity corpus, and should stay that way unless we explicitly decide otherwise.
+- The only production encoder is `build/encoder`; deterministic output and
+  quality are covered by the current manifests.
 
 Non-goals (for now)
 
 - Inter frames / animation.
 - VP8L lossless mode.
 - Bit-identical output to libwebp’s `cwebp`.
-
-Note: we *do* aim for bit-identical output between our libc and nolibc-ultra encoder builds.
 
 ---
 
@@ -64,7 +63,7 @@ Testing
 - Add a new gate:
   - `scripts/enc_m11_alpha_policy_manifest.sh`: encode these inputs with each policy and emit:
     - `webpinfo -bitstream_info` summary
-    - decoded PNG hash via `./decoder -png` (or PPM hash) so the *visible* result is pinned.
+    - decoded PNG hash via `./build/decoder -png` (or PPM hash) so the *visible* result is pinned.
   - `scripts/enc_m11_alpha_policy_check.sh`: compares to expected.
 
 ---
@@ -89,7 +88,8 @@ Phase 1: bitstream support (no heuristics)
   - `update_segment_feature_data = 1`
   - `segment_feature_mode = 0` (deltas)
   - deltas for quant (and later filter) for up to 4 segments
-- Emit segmentation map (segment id per macroblock) in the uncompressed header as required.
+- Emit the map updates and macroblock segment IDs in the first compressed
+  partition, as specified by RFC 6386.
 
 Phase 2: a simple deterministic map
 
@@ -127,10 +127,9 @@ Goal
 Implementation steps
 
 1. Define an API in token writer to “open partition”, append tokens, close partition.
-2. Split token stream deterministically:
-   - simplest: round-robin macroblocks across partitions
-   - or by row groups
-3. Emit partition sizes in the VP8 header and ensure bool encoders flush correctly.
+2. Assign each macroblock row to `row % partition_count` as required by VP8.
+3. Emit token-partition sizes after the first compressed partition and ensure
+   each boolean encoder flushes correctly.
 
 Testing
 
@@ -138,25 +137,29 @@ Testing
   - encode a small corpus with `--partitions 1/2/4/8`
   - verify with `webpinfo -bitstream_info` that `Total partitions` matches
   - hash the output WebPs
-- Add a decode roundtrip gate (our decoder + `dwebp`) for each partition count.
+- Add a decode roundtrip gate with `dwebp`; include our decoder once it
+  supports more than one token partition.
 
 ---
 
-## F4 — Probability updates (token + mode) (basic quality lever)
+## F4 — Probability adaptation follow-ups
 
 Problem
 
-- Static/default probabilities are valid but leave quality on the table.
+- The B_PRED modes already support deterministic coefficient probability
+  updates (`--token-probs adaptive` or `adaptive2`); `adaptive` is the
+  default. The other modes use default coefficient probabilities.
 
 Goal
 
-- Implement deterministic probability adaptation and write the prob update flags + values.
+- Measure improvements to the existing estimates and adaptation strategies
+  before changing defaults. See [the encoder tuning guide](encoder.md).
 
 Implementation steps
 
-1. Gather symbol histograms during tokenization.
-2. Implement VP8 probability calculation rules (as per RFC/libwebp behavior).
-3. Emit update flags and prob values.
+1. Compare existing modes on a fixed rate–distortion corpus.
+2. Evaluate extending adaptation to I16 and DC paths.
+3. Use only probability updates that the VP8 key-frame syntax permits.
 
 Testing
 
@@ -167,29 +170,28 @@ Testing
 
 ---
 
-## F5 — Smarter mode decision (RD-ish) (primary quality lever)
+## F5 — Rate–distortion tuning follow-ups
 
 Problem
 
-- Current mode selection is SAD-driven and deterministic.
+- `--mode bpred` is a SAD-driven baseline. The default `--mode bpred-rdo`
+  already uses an SSE distortion term and configurable rate estimates.
 - cwebp’s advantage is largely better RD optimization and tuning.
 
 Goal
 
-- Keep determinism but add a simple RD objective.
+- Improve the existing objective without losing determinism. Compare
+  rate–distortion curves, not just output at the same `--q`.
 
 Implementation sketch
 
-- For each candidate mode:
-  - estimate distortion: SSE between reconstructed block and source
-  - estimate rate: number of non-zero coeffs + token cost proxy
-  - choose minimal `J = D + λR`, with λ derived deterministically from qindex
+- Tune distortion and rate estimates, the lambda schedule, or search
+  pruning one change at a time using [the tuning harness](encoder.md).
 
 Testing
 
-- Use a **quality metric gate** rather than exact bitstream equivalence:
-  - For a small fixed corpus, require PSNR to not regress beyond a small epsilon.
-  - Store a pinned manifest (PSNR per image) under `scripts/enc_mXX_metrics_expected.txt`.
+- Use the existing [quality guardrail](quality.md) alongside rate–distortion
+  measurements. Update expected manifests only for intentional changes.
 
 ---
 

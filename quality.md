@@ -1,15 +1,15 @@
-# Encoder quality metrics plan — PSNR (step 1), SSIM (step 2)
+# Encoder quality metrics — PSNR and SSIM
 
 Date: 2026-01-09
 
-This document proposes a **quality regression** gate for the lossy VP8 encoder.
+This document describes the **quality regression** gate for the lossy VP8 encoder.
 It complements (does not replace) the existing correctness/oracle gates.
 
 ## Goals
 
 - Detect accidental **quality regressions** when changing encoder heuristics (mode decision, quant, tokenization, probabilities, etc.).
 - Keep the repo’s core properties:
-  - deterministic encoder output (including libc vs nolibc-ultra parity)
+  - deterministic encoder output from the syscall-only build
   - stable test execution via `make test` (`scripts/run_all.sh`)
 - Prefer an in-repo implementation: **C tool** for computing PSNR and SSIM.
 
@@ -24,33 +24,26 @@ It complements (does not replace) the existing correctness/oracle gates.
 Quality metrics depend heavily on *what* you compare. These choices must remain stable:
 
 1) **Comparison space**
-- Recommend: compute metrics on **8-bit sRGB RGB** (P6 PPM), per channel.
-- Alternative (simpler SSIM): compute SSIM on **luma** derived from sRGB RGB.
+- PSNR uses the 8-bit RGB samples in P6 PPM, both per-channel and
+  combined. SSIM uses full-range luma derived from those same RGB samples.
 
 2) **Reference vs distorted**
 - Reference: decoded pixels from the input PNG.
 - Distorted: pixels obtained by encoding PNG → WebP with our encoder, then decoding WebP back to pixels.
 
 3) **Decode path**
-- Short term (oracle-friendly): use `dwebp -ppm` for decoding the encoded WebP.
-- Longer term (optional): use our decoder once we want to validate it as a metric pipeline.
+- The quality gate decodes the encoded WebP with `dwebp -ppm`.
 
 4) **Alpha policy**
-- If input images can include alpha, we must choose a deterministic policy before metrics are meaningful:
-  - either pre-filter corpus to RGB-only PNGs
-  - or define compositing rules (background color) and apply them consistently to both reference and distorted.
+- The PNG-to-PPM helper ignores alpha, matching the encoder. Composite both
+  inputs consistently before comparing visible color over a background.
 
 5) **Pass/fail strategy**
-- Do not require exact floating results.
-- Gate on:
-  - per-image thresholds (min PSNR/SSIM)
-  - and/or “no regression beyond tolerance” vs a pinned baseline manifest.
+- The gate rejects regressions greater than 0.05 dB PSNR or 0.0005 SSIM
+  per image relative to the pinned manifest. It does not require exact
+  floating-point results.
 
-## Proposed artifacts
-
-Status: implemented.
-
-Implemented artifacts:
+## Tools and gate
 
 - Tooling:
   - `build/enc_quality_metrics` (from `tools/enc_quality_metrics.c` + `src/quality/*`)
@@ -83,10 +76,10 @@ For 8-bit pixels with max value $MAX=255$:
 - For each channel $c \in \{R,G,B\}$:
   - $\mathrm{MSE}_c = \frac{1}{N}\sum_i (x_{i,c} - y_{i,c})^2$
   - $\mathrm{PSNR}_c = 10\log_{10}(MAX^2 / \mathrm{MSE}_c)$
-- Also compute a combined MSE across channels (or average PSNR) for a single summary value.
+- The RGB summary uses combined MSE across all three channels.
 
 Special case:
-- If MSE is 0 → PSNR is +∞ (print a large sentinel like `inf` or `999.0`).
+- If MSE is 0, the tool prints `inf`.
 
 ### Implementation approach (C)
 
@@ -104,21 +97,19 @@ psnr_rgb=<val> psnr_r=<val> psnr_g=<val> psnr_b=<val>
 ### Script gate design
 
 `enc_quality_check.sh`:
-- Corpus: start with a small deterministic subset (e.g. reuse the existing encoder corpus list file if it’s PNG-based), or define a dedicated list.
+- Corpus: `images/png-in/*.png`; the manifest uses `--q 75 --mode bpred`.
 - For each input PNG:
-  1) Encode to WebP using `./encoder --q <Q> --mode <MODE>`.
+  1) Encode to WebP using `./build/encoder --q <Q> --mode <MODE>`.
   2) Decode WebP to PPM via `dwebp -ppm`.
   3) Decode the original PNG to a reference PPM.
-     - Options:
-       - use our existing PNG reader helper to write PPM (preferred, in-repo)
-       - or use `dwebp` is not applicable; for PNG a simple in-repo converter tool is best.
+     - Use `build/enc_png2ppm` for the reference.
   4) Run `build/enc_quality_metrics ref.ppm out.ppm`.
 
 - Compare against `scripts/enc_quality_expected.txt` with tolerances.
 
 ### How to run
 
-- Build tools: `make enc_png2ppm enc_quality_metrics`
+- Build encoder and tools: `make all enc_png2ppm enc_quality_metrics`
 - Run gate: `./scripts/enc_quality_check.sh`
 - Update baseline (intentional quality change): `./scripts/enc_quality_check.sh --update`
 
@@ -133,11 +124,11 @@ Defaults (override via env):
 - `SIZES="256 512"` constrains max dimension while preserving aspect ratio.
 - `QS="30 40 50 60 70 80"` sweeps quality values.
 - `MODE=bpred` sets our encoder mode.
-- `OURS_FLAGS="..."` passes extra flags to `./encoder` (e.g. `--loopfilter`).
+- `OURS_FLAGS="..."` passes extra flags to `./build/encoder` (e.g. `--loopfilter`).
 
 This script:
 - resizes/normalizes inputs via ImageMagick (`magick`)
-- encodes with `./encoder --q ...` and `$CWEBP -q ...`
+- encodes with `./build/encoder --q ...` and `$CWEBP -q ...`
 - decodes via `$DWEBP -ppm`
 - computes PSNR/SSIM vs the original PNG pixels using `build/enc_quality_metrics`
 - prints a per-image summary for:
@@ -148,13 +139,11 @@ This script:
 
 ## Step 2 — SSIM gate (C tool)
 
-Status: implemented.
-
 SSIM is more subjective and has more implementation degrees of freedom; we must pin parameters.
 
 ### Definition (single-scale SSIM)
 
-Compute SSIM on luma $Y$ (recommended for first iteration) using the standard form:
+The tool computes SSIM on luma $Y$ using the single-scale form:
 
 $$
 \mathrm{SSIM}(x,y) = \frac{(2\mu_x\mu_y + C_1)(2\sigma_{xy} + C_2)}{(\mu_x^2 + \mu_y^2 + C_1)(\sigma_x^2 + \sigma_y^2 + C_2)}
@@ -166,24 +155,12 @@ with constants:
 
 ### Windowing
 
-Pin one option:
-
-Option A (simple, fast):
-- 8x8 block SSIM with uniform weights, average across blocks.
-
-Option B (more standard):
-- 11x11 Gaussian window (σ≈1.5), slide across image.
-
-Recommendation:
-- Start with **Option A** (8x8 uniform) to keep code small and deterministic.
-- If needed later, add the Gaussian variant behind a flag.
+The gate uses the frozen 8x8 uniform windows described above. A Gaussian
+window would be a different metric and should not silently replace it.
 
 ### Implementation approach (C)
 
-- Convert RGB to luma using a deterministic integer approximation.
-  - Example (BT.601-ish): `Y = (  66*R + 129*G +  25*B + 128) >> 8` + 16
-  - Or full-range: `Y = (77*R + 150*G + 29*B + 128) >> 8`
-  - Pick one and freeze it.
+- Convert RGB to luma with `Y = (77*R + 150*G + 29*B + 128) >> 8`.
 
 - Compute SSIM per window using integer sums and double for the final ratio.
 - Output:
@@ -191,13 +168,6 @@ Recommendation:
 ```
 ssim_y=<val>
 ```
-
-### Gate behavior
-
-- Extend `enc_quality_metrics` output to include SSIM.
-- Update the baseline file to include SSIM.
-- Tighten or relax tolerances based on observed stability.
-
 
 ---
 
@@ -211,7 +181,9 @@ ssim_y=<val>
 
 ## Butteraugli-driven lambda tuning (local)
 
-For quick `bpred-rdo` tuning runs, the lambda sweep script now supports two objectives:
+For `bpred-rdo` tuning runs, the lambda sweep script accepts a directory of
+images. `images/commons-hq` in the examples is optional local data. The
+script supports two objectives:
 
 - `--objective ssim` (default): rank by mean SSIM desc, then mean bytes asc.
 - `--objective butteraugli`: rank by mean Butteraugli asc, then mean bytes asc.
@@ -235,5 +207,6 @@ python3 scripts/enc_bpred_rdo_lambda_sweep.py images/commons-hq \
 Notes:
 
 - Butteraugli mode uses the repo-local `./butteraugli_nolibc_png` binary.
-- It evaluates our `encoder` output decoded with our `decoder -png` against a resized PNG reference.
+- It evaluates `build/encoder` output decoded with `build/decoder -png`
+  against a resized PNG reference.
 - For ImageMagick inputs, PNG conversion is forced to PNG24 for compatibility with the in-repo PNG reader.

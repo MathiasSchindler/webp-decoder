@@ -167,7 +167,10 @@ static inline int same_word_alignment(const void* a, const void* b) {
 
 typedef size_t MemWord __attribute__((__may_alias__));
 
-void* memcpy(void* dst, const void* src, size_t n) {
+// LTO can lower aggregate operations to these calls after dropping unused symbols.
+#define NOLIBC_MEMOP __attribute__((used))
+
+NOLIBC_MEMOP void* memcpy(void* dst, const void* src, size_t n) {
 	uint8_t* d = (uint8_t*)dst;
 	const uint8_t* s = (const uint8_t*)src;
 
@@ -203,7 +206,7 @@ void* memcpy(void* dst, const void* src, size_t n) {
 	return dst;
 }
 
-void* memmove(void* dst, const void* src, size_t n) {
+NOLIBC_MEMOP void* memmove(void* dst, const void* src, size_t n) {
 	uint8_t* d = (uint8_t*)dst;
 	const uint8_t* s = (const uint8_t*)src;
 	if (d == s || n == 0) return dst;
@@ -252,7 +255,7 @@ void* __memcpy_chk(void* dst, const void* src, size_t n, size_t dstlen) {
 	return memcpy(dst, src, n);
 }
 
-void* memset(void* dst, int c, size_t n) {
+NOLIBC_MEMOP void* memset(void* dst, int c, size_t n) {
 	uint8_t* d = (uint8_t*)dst;
 	uint8_t v = (uint8_t)c;
 	while (n != 0 && ((uintptr_t)d & (sizeof(size_t) - 1u)) != 0) {
@@ -295,7 +298,7 @@ void* __memset_chk(void* dst, int c, size_t n, size_t dstlen) {
 	return memset(dst, c, n);
 }
 
-int memcmp(const void* a, const void* b, size_t n) {
+NOLIBC_MEMOP int memcmp(const void* a, const void* b, size_t n) {
 	const uint8_t* x = (const uint8_t*)a;
 	const uint8_t* y = (const uint8_t*)b;
 	for (size_t i = 0; i < n; i++) {
@@ -303,6 +306,8 @@ int memcmp(const void* a, const void* b, size_t n) {
 	}
 	return 0;
 }
+
+#undef NOLIBC_MEMOP
 
 size_t strlen(const char* s) {
 	size_t n = 0;

@@ -33,6 +33,24 @@ static uint64_t fnv1a64_u32(uint64_t h, uint32_t v) {
 }
 static uint64_t fnv1a64_i32(uint64_t h, int32_t v) { return fnv1a64_u32(h, (uint32_t)v); }
 
+static inline uint64_t hash_zero_coeff_block(uint64_t h) {
+	const uint64_t p4 = FNV1A64_PRIME * FNV1A64_PRIME * FNV1A64_PRIME * FNV1A64_PRIME;
+	const uint64_t p16 = p4 * p4 * p4 * p4;
+	// Sixteen zero coefficients contribute sixty-four zero bytes to FNV-1a.
+	return h * (p16 * p16 * p16 * p16);
+}
+
+static inline void store_coeff_block(uint64_t* hash, int16_t* dst, const int16_t* coeffs, int has) {
+	if (hash) {
+		if (!has) {
+			*hash = hash_zero_coeff_block(*hash);
+		} else {
+			for (int i = 0; i < 16; ++i) *hash = fnv1a64_i32(*hash, coeffs[i]);
+		}
+	}
+	if (dst && dst != coeffs) memcpy(dst, coeffs, 16u * sizeof(*dst));
+}
+
 // --- VP8 trees and probabilities (RFC 6386) ---
 
 typedef enum {
@@ -710,27 +728,21 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 	// We pass them via a global static to keep the interface small.
 	extern uint8_t g_coeff_probs[4][8][3][num_dct_tokens - 1];
 
-	uint8_t* above_y = NULL;
-	uint8_t* above_u = NULL;
-	uint8_t* above_v = NULL;
-	uint8_t* above_y2 = NULL;
+	// Each macroblock column has 4 Y, 2 U, 2 V, and 1 Y2 context slots.
+	const size_t cols = mb_cols;
+	uint8_t* above_y = (uint8_t*)xcalloc_array(cols, 9u);
+	if (!above_y) {
+		errno = ENOMEM;
+		return -1;
+	}
+	uint8_t* above_u = above_y + 4u * cols;
+	uint8_t* above_v = above_u + 2u * cols;
+	uint8_t* above_y2 = above_v + 2u * cols;
 	uint8_t left_y[4] = {0, 0, 0, 0};
 	uint8_t left_u[2] = {0, 0};
 	uint8_t left_v[2] = {0, 0};
 	uint8_t left_y2_flag = 0;
 
-	above_y = (uint8_t*)xcalloc_array((size_t)mb_cols * 4u, sizeof(uint8_t));
-	above_u = (uint8_t*)xcalloc_array((size_t)mb_cols * 2u, sizeof(uint8_t));
-	above_v = (uint8_t*)xcalloc_array((size_t)mb_cols * 2u, sizeof(uint8_t));
-	above_y2 = (uint8_t*)xcalloc_array((size_t)mb_cols, sizeof(uint8_t));
-	if (!above_y || !above_u || !above_v || !above_y2) {
-		free(above_y);
-		free(above_u);
-		free(above_v);
-		free(above_y2);
-		errno = ENOMEM;
-		return -1;
-	}
 	BoolDecoderFastState token_bd = bool_decoder_fast_state_load(&d);
 
 	for (uint32_t mb_r = 0; mb_r < mb_rows; mb_r++) {
@@ -774,19 +786,10 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 					} else {
 						has = decode_block_fast_state(&token_bd, g_coeff_probs[1], 0, left_has, above_has, coeff_out);
 					}
-					if (io_hash || (dst && coeff_out != dst)) {
-						for (int i = 0; i < 16; i++) {
-							if (io_hash) *io_hash = fnv1a64_i32(*io_hash, coeff_out[i]);
-							if (dst && coeff_out != dst) dst[i] = coeff_out[i];
-						}
-					}
+					store_coeff_block(io_hash, dst, coeff_out, has);
 				} else {
 					if (profile) profile->token_block_class[1][COEFFS_ZERO]++;
-					if (io_hash) {
-						for (int i = 0; i < 16; i++) {
-							*io_hash = fnv1a64_i32(*io_hash, 0);
-						}
-					}
+					if (io_hash) *io_hash = hash_zero_coeff_block(*io_hash);
 				}
 				if (collect_stats && has) out->blocks_nonzero_y2++;
 				if (has) mb_has_coeff = 1;
@@ -827,19 +830,10 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 						} else {
 							has = decode_block_fast_state(&token_bd, g_coeff_probs[y_plane], first_coeff, left_has, above_has, coeff_out);
 						}
-						if (io_hash || (dst && coeff_out != dst)) {
-							for (int i = 0; i < 16; i++) {
-								if (io_hash) *io_hash = fnv1a64_i32(*io_hash, coeff_out[i]);
-								if (dst && coeff_out != dst) dst[i] = coeff_out[i];
-							}
-						}
+						store_coeff_block(io_hash, dst, coeff_out, has);
 					} else {
 						if (profile) profile->token_block_class[0][COEFFS_ZERO]++;
-						if (io_hash) {
-							for (int i = 0; i < 16; i++) {
-								*io_hash = fnv1a64_i32(*io_hash, 0);
-							}
-						}
+						if (io_hash) *io_hash = hash_zero_coeff_block(*io_hash);
 					}
 					if (collect_stats && has) out->blocks_nonzero_y++;
 					if (has) mb_has_coeff = 1;
@@ -881,19 +875,10 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 						} else {
 							has = decode_block_fast_state(&token_bd, g_coeff_probs[2], 0, left_has, above_has, coeff_out);
 						}
-						if (io_hash || (dst && coeff_out != dst)) {
-							for (int i = 0; i < 16; i++) {
-								if (io_hash) *io_hash = fnv1a64_i32(*io_hash, coeff_out[i]);
-								if (dst && coeff_out != dst) dst[i] = coeff_out[i];
-							}
-						}
+						store_coeff_block(io_hash, dst, coeff_out, has);
 					} else {
 						if (profile) profile->token_block_class[2][COEFFS_ZERO]++;
-						if (io_hash) {
-							for (int i = 0; i < 16; i++) {
-								*io_hash = fnv1a64_i32(*io_hash, 0);
-							}
-						}
+						if (io_hash) *io_hash = hash_zero_coeff_block(*io_hash);
 					}
 					if (collect_stats && has) out->blocks_nonzero_u++;
 					if (has) mb_has_coeff = 1;
@@ -933,19 +918,10 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 						} else {
 							has = decode_block_fast_state(&token_bd, g_coeff_probs[2], 0, left_has, above_has, coeff_out);
 						}
-						if (io_hash || (dst && coeff_out != dst)) {
-							for (int i = 0; i < 16; i++) {
-								if (io_hash) *io_hash = fnv1a64_i32(*io_hash, coeff_out[i]);
-								if (dst && coeff_out != dst) dst[i] = coeff_out[i];
-							}
-						}
+						store_coeff_block(io_hash, dst, coeff_out, has);
 					} else {
 						if (profile) profile->token_block_class[3][COEFFS_ZERO]++;
-						if (io_hash) {
-							for (int i = 0; i < 16; i++) {
-								*io_hash = fnv1a64_i32(*io_hash, 0);
-							}
-						}
+						if (io_hash) *io_hash = hash_zero_coeff_block(*io_hash);
 					}
 					if (collect_stats && has) out->blocks_nonzero_v++;
 					if (has) mb_has_coeff = 1;
@@ -972,18 +948,12 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 				};
 				if (mb_visitor(mb_visitor_user, mb_index, &syntax, cb_coeffs) != 0) {
 					free(above_y);
-					free(above_u);
-					free(above_v);
-					free(above_y2);
 					if (errno == 0) errno = EINVAL;
 					return -1;
 				}
 			}
 			if (visitor && visitor(visitor_user, mb_index, cb_coeffs) != 0) {
 				free(above_y);
-				free(above_u);
-				free(above_v);
-				free(above_y2);
 				if (errno == 0) errno = EINVAL;
 				return -1;
 			}
@@ -994,9 +964,6 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 	out->token_part_bytes_used = (uint32_t)bool_decoder_bytes_used(&d);
 	if (out->token_part_bytes_used > out->token_part_size_bytes) {
 		free(above_y);
-		free(above_u);
-		free(above_v);
-		free(above_y2);
 		errno = EINVAL;
 		return -1;
 	}
@@ -1004,9 +971,6 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 	out->token_overread_bytes = bool_decoder_overread_bytes(&d);
 
 	free(above_y);
-	free(above_u);
-	free(above_v);
-	free(above_y2);
 
 	return 0;
 }

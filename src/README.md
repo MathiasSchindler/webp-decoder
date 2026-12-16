@@ -2,8 +2,8 @@
 
 This folder contains the decoder and encoder implementations, now organized by runtime component rather than by development milestone.
 
-- `common/`: shared low-level utilities (syscall I/O, bounded reads, endian helpers, bitreaders)
-- `vp8/`: shared VP8 spec primitives used by both directions
+- `common/`: shared low-level utilities (file I/O, bounded reads, formatting)
+- `vp8/`: VP8 primitives, including operations shared by both directions
 	- quant lookup/factor derivation
 	- inverse WHT/DCT transforms
 	- B_PRED 4x4 intra prediction
@@ -28,6 +28,9 @@ This folder contains the decoder and encoder implementations, now organized by r
 
 ## Entrypoints
 
-- `main.c`: decoder CLI used by both normal and nolibc builds
-- `encoder_main.c`: normal encoder CLI
+- `main.c`: `build/decoder` CLI
+- `encoder_main.c`: `build/encoder` CLI
 - `nolibc/`: minimal syscall-only runtime glue used by the nolibc build
+- `quality/`: PSNR and SSIM helpers used by development tools, not the codec binaries
+
+See [decoder performance](../performance.md) for build variants and profiling.

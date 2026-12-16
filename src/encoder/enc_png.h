@@ -17,9 +17,9 @@ typedef struct EncPngImage {
 /*
 Reads a PNG file into memory.
 
-Supported subset (for Milestone 0):
-- 8-bit per channel
-- color type 2 (RGB) or 6 (RGBA)
+Supported subset:
+- 8- or 16-bit samples (16-bit samples are reduced to their high byte)
+- grayscale, grayscale-alpha, RGB, or RGBA (grayscale is expanded to RGB)
 - non-interlaced
 - standard DEFLATE/zlib-compressed IDAT
 

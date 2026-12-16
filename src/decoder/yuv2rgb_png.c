@@ -11,6 +11,14 @@
 #define PNG_HAVE_SSSE3 1
 #include <tmmintrin.h>
 #endif
+#if defined(PNG_HAVE_SSSE3) && defined(__PCLMUL__)
+#define PNG_HAVE_PCLMUL 1
+#include <wmmintrin.h>
+#if defined(__AVX2__) && defined(__VPCLMULQDQ__)
+#define PNG_HAVE_VPCLMUL 1
+#include <immintrin.h>
+#endif
+#endif
 
 #include "../common/os.h"
 #include "../vp8/vp8_yuv_rgb.h"
@@ -94,7 +102,8 @@ static const uint32_t crc32_table[256] = {
 	0xB40BBE37u, 0xC30C8EA1u, 0x5A05DF1Bu, 0x2D02EF8Du,
 };
 
-// IDAT CRC covers every stored byte, so use slicing-by-16 for the large scanline payloads.
+#if !defined(PNG_HAVE_PCLMUL)
+// Without hardware folding, use slicing-by-16 for the large scanline payloads.
 static uint32_t crc32_slicing_table[16][256];
 static int crc32_slicing_ready;
 
@@ -139,8 +148,99 @@ static inline uint32_t crc32_update_16(uint32_t crc, const uint8_t* buf) {
 	       crc32_slicing_table[0][b12 >> 24];
 }
 
+#else
+static inline __m128i reverse_nibbles(void) {
+	return _mm_setr_epi8(0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15);
+}
+
+static inline __m128i reverse_order(void) {
+	return _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+}
+
+static inline __m128i reverse_bits_128(__m128i v) {
+	const __m128i nibble = reverse_nibbles();
+	const __m128i mask = _mm_set1_epi8(15);
+	const __m128i lo = _mm_shuffle_epi8(nibble, _mm_and_si128(v, mask));
+	const __m128i hi = _mm_shuffle_epi8(nibble, _mm_and_si128(_mm_srli_epi16(v, 4), mask));
+	const __m128i bytes = _mm_or_si128(_mm_slli_epi16(lo, 4), hi);
+	return _mm_shuffle_epi8(bytes, reverse_order());
+}
+
+static inline __m128i crc32_fold_128(__m128i state, __m128i next) {
+	const __m128i fold = _mm_set_epi64x(0xc5b9cd4c, 0xe8a45605); // k = 192, 128
+	return _mm_xor_si128(next, _mm_xor_si128(_mm_clmulepi64_si128(state, fold, 0x11),
+	                                        _mm_clmulepi64_si128(state, fold, 0x00)));
+}
+
+#if defined(PNG_HAVE_VPCLMUL)
+static inline __m256i reverse_bits_256_lanes(__m256i v) {
+	const __m256i nibble = _mm256_broadcastsi128_si256(reverse_nibbles());
+	const __m256i mask = _mm256_set1_epi8(15);
+	const __m256i lo = _mm256_shuffle_epi8(nibble, _mm256_and_si256(v, mask));
+	const __m256i hi = _mm256_shuffle_epi8(nibble, _mm256_and_si256(_mm256_srli_epi16(v, 4), mask));
+	const __m256i bytes = _mm256_or_si256(_mm256_slli_epi16(lo, 4), hi);
+	return _mm256_shuffle_epi8(bytes, _mm256_broadcastsi128_si256(reverse_order()));
+}
+
+static __m128i crc32_fold_pairs(__m128i init, const uint8_t* buf, size_t pairs) {
+	const __m256i fold = _mm256_set_epi64x(0x569700e5, 0x75be46b7, 0x569700e5, 0x75be46b7); // k = 320, 256
+	__m256i state = _mm256_xor_si256(_mm256_zextsi128_si256(init),
+	                                reverse_bits_256_lanes(_mm256_loadu_si256((const __m256i*)buf)));
+	for (size_t i = 1; i < pairs; ++i) {
+		const __m256i next = reverse_bits_256_lanes(_mm256_loadu_si256((const __m256i*)(buf + 32 * i)));
+		state = _mm256_xor_si256(next, _mm256_xor_si256(_mm256_clmulepi64_epi128(state, fold, 0x11),
+		                                              _mm256_clmulepi64_epi128(state, fold, 0x00)));
+	}
+	return crc32_fold_128(_mm256_castsi256_si128(state), _mm256_extracti128_si256(state, 1));
+}
+#endif
+
+static uint32_t crc32_fold_blocks(uint32_t crc, const uint8_t* buf, size_t blocks) {
+	// Work MSB-first with P = x^32 + 0x04c11db7. The fold constants are x^k mod P.
+	const __m128i init = reverse_bits_128(_mm_cvtsi32_si128((int)crc));
+	__m128i state;
+	size_t i;
+#if defined(PNG_HAVE_VPCLMUL)
+	if (blocks >= 8u) {
+		i = blocks & ~(size_t)1;
+		state = crc32_fold_pairs(init, buf, i / 2u);
+	} else
+#endif
+	{
+		i = 1;
+		state = _mm_xor_si128(init, reverse_bits_128(_mm_loadu_si128((const __m128i*)buf)));
+	}
+	for (; i < blocks; ++i) {
+		const __m128i next = reverse_bits_128(_mm_loadu_si128((const __m128i*)(buf + 16 * i)));
+		state = crc32_fold_128(state, next);
+	}
+
+	// Append the CRC's 32 zero bits and fold the result down to 64 bits.
+	const __m128i append = _mm_set_epi64x(0xf200aa66, 0x100000000); // k = 96, 32
+	state = _mm_xor_si128(_mm_clmulepi64_si128(state, append, 0x11),
+	                     _mm_clmulepi64_si128(state, append, 0x00));
+	state = _mm_xor_si128(_mm_unpacklo_epi64(state, _mm_setzero_si128()),
+	                     _mm_clmulepi64_si128(state, _mm_cvtsi32_si128(0x490d678d), 0x01)); // k = 64
+
+	// Polynomial Barrett reduction: multiply the upper word by floor(x^64/P).
+	const __m128i barrett = _mm_set_epi64x(0x104c11db7, 0x104d101df);
+	const __m128i quotient = _mm_srli_epi64(_mm_clmulepi64_si128(_mm_srli_epi64(state, 32), barrett, 0x00), 32);
+	const __m128i remainder = _mm_xor_si128(state, _mm_clmulepi64_si128(quotient, barrett, 0x10));
+	const __m128i reflected = reverse_bits_128(_mm_cvtsi32_si128(_mm_cvtsi128_si32(remainder)));
+	return (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(reflected, 12));
+}
+#endif
+
 static uint32_t crc32_update(uint32_t crc, const uint8_t* buf, size_t len) {
 	crc ^= 0xFFFFFFFFu;
+#if defined(PNG_HAVE_PCLMUL)
+	if (len >= 64u) {
+		const size_t blocks = len / 16u;
+		crc = crc32_fold_blocks(crc, buf, blocks);
+		buf += blocks * 16u;
+		len -= blocks * 16u;
+	}
+#else
 	if (len >= 16u) {
 		crc32_slicing_init();
 		while (len >= 16u) {
@@ -149,6 +249,7 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t* buf, size_t len) {
 			len -= 16u;
 		}
 	}
+#endif
 	for (size_t i = 0; i < len; i++) {
 		crc = crc32_table[(crc ^ buf[i]) & 0xFFu] ^ (crc >> 8);
 	}
@@ -173,15 +274,21 @@ static int write_chunk(int fd, const char type[4], const uint8_t* data, uint32_t
 static void crc32_adler32_update(uint32_t* crc_io, uint32_t* a, uint32_t* b, const uint8_t* buf, size_t len) {
 	const uint32_t MOD = 65521u;
 	const size_t NMAX = 5552u;
+#if defined(PNG_HAVE_PCLMUL)
+	*crc_io = crc32_update(*crc_io, buf, len);
+#else
 	uint32_t crc = *crc_io ^ 0xFFFFFFFFu;
+	if (len >= 16u) crc32_slicing_init();
+#endif
 	uint32_t aa = *a;
 	uint32_t bb = *b;
-	if (len >= 16u) crc32_slicing_init();
 	while (len > 0) {
 		size_t n = (len < NMAX) ? len : NMAX;
 		len -= n;
 		while (n >= 16u) {
+#if !defined(PNG_HAVE_PCLMUL)
 			crc = crc32_update_16(crc, buf);
+#endif
 #if defined(PNG_HAVE_SSSE3)
 			const __m128i pixels = _mm_loadu_si128((const __m128i*)buf);
 			const __m128i weights = _mm_setr_epi8(16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
@@ -230,14 +337,18 @@ static void crc32_adler32_update(uint32_t* crc_io, uint32_t* a, uint32_t* b, con
 			n -= 16u;
 		}
 		while (n-- > 0) {
+#if !defined(PNG_HAVE_PCLMUL)
 			crc = crc32_table[(crc ^ *buf) & 0xFFu] ^ (crc >> 8);
+#endif
 			aa += *buf++;
 			bb += aa;
 		}
 		aa %= MOD;
 		bb %= MOD;
 	}
+#if !defined(PNG_HAVE_PCLMUL)
 	*crc_io = crc ^ 0xFFFFFFFFu;
+#endif
 	*a = aa;
 	*b = bb;
 }
