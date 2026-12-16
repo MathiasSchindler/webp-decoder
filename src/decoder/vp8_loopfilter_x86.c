@@ -588,6 +588,18 @@ static void filter_subblock_v_edge_16rows_sse2(uint8_t* src_q0,
 	if (filter_subblock_cols_sse2(cols, edge_limit, interior_limit, hev_threshold, 16)) store_vertical_edge16_sse2(src_q0, stride, cols);
 }
 
+void vp8_filter_subblock_v_luma_sse2(uint8_t* src, int stride, int edge_limit, int interior_limit, int hev_threshold) {
+	__m128i cols[16];
+	load_vertical_edge16_sse2(src + 4, stride, cols);
+	load_vertical_edge16_sse2(src + 12, stride, cols + 8);
+	// Each edge must see the pixels modified by the preceding edge.
+	const int left = filter_subblock_cols_sse2(cols, edge_limit, interior_limit, hev_threshold, 16);
+	const int middle = filter_subblock_cols_sse2(cols + 4, edge_limit, interior_limit, hev_threshold, 16);
+	const int right = filter_subblock_cols_sse2(cols + 8, edge_limit, interior_limit, hev_threshold, 16);
+	if (left || middle) store_vertical_edge16_sse2(src + 4, stride, cols);
+	if (middle || right) store_vertical_edge16_sse2(src + 12, stride, cols + 8);
+}
+
 static void filter_v_edge_simple_16rows_sse2(uint8_t* src_q0, int stride, int filter_limit) {
 	__m128i cols[8];
 	load_vertical_edge16_sse2(src_q0, stride, cols);

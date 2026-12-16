@@ -149,3 +149,62 @@ build matched the prior decoder in all five modes on 473 inputs, including
 seven generated edge sizes. PPM also matched libwebp. The portable and both
 hardware CRC paths matched a bitwise reference for lengths 0–8192, including
 unaligned buffers and incremental updates.
+
+## Large-image PPM: Linux profiling and row streaming
+
+For production-path profiles, build a symbolized binary separately from the
+normal stripped binary. On a host that permits `perf` sampling:
+
+```sh
+make CC='gcc-16 -g' BUILD_DIR=build/perf \
+  'NOLIBC_LDFLAGS=-nostdlib -static -Wl,-e,_start -Wl,--gc-sections -Wl,--build-id=none'
+perf record -e cycles:u --call-graph fp -- build/perf/decoder -ppm input.webp /dev/null
+perf report --stdio --no-children -g none
+perf stat -e cycles:u,instructions:u,page-faults,context-switches -- \
+  build/perf/decoder -ppm-stream input.webp >/dev/null
+strace -f -c build/perf/decoder -ppm-worker input.webp >output.ppm
+/usr/bin/time -v build/perf/decoder -ppm-stream input.webp >/dev/null
+```
+
+`perf record` indicates where user cycles land; `strace -c` counts system
+calls but perturbs latency. Use separate, untraced runs for wall times.
+On 28 Commons photos (378.03 MP), the pre-change PPM binary spent about
+34% of sampled cycles in the coefficient loop, 13.5% in YUV-to-RGB
+upsampling, 7.7% in inverse DCT, and 6.2% in the 16-row vertical luma
+subblock filter. The remaining cycles included macroblock syntax, other
+filter kernels, and reconstruction.
+
+Results on the Ryzen 9 7900 with GCC 16, five warmed alternating runs:
+
+| Experiment | Workload | Median before → after |
+| --- | --- | ---: |
+| Reuse transposes across the three overlapping vertical luma edges | `-yuvf` to `/dev/null` | 1.585 → 1.551 s |
+| Same filter change | `-ppm` to `/dev/null` | 1.792 → 1.765 s |
+| Read syntax and coefficients in lockstep | `-ppm` to `/dev/null` | 1.765 → 1.869 s |
+| Eight-macroblock-row window (`-ppm-stream`) | `/dev/null` / regular file | 1.761 → 1.554 s / 2.157 → 1.970 s |
+| Overlap RGB conversion and writing (`-ppm-worker`) | `/dev/null` / regular file | 1.562 → 1.382 s / 1.990 → 1.592 s |
+| Original `-ppm` vs. final `-ppm-worker` | `/dev/null` / regular file | 1.806 → 1.388 s / 2.207 → 1.597 s |
+
+These are separate paired runs. The worker pairs allowed two physical cores;
+the other pairs used one logical CPU. File output overwrote a regular file
+without forcing durability. On one core, the worker took 1.614 s versus
+1.563 s for single-process streaming to `/dev/null`, so use `-ppm-stream`
+when a second core isn't available.
+
+Lockstep syntax was discarded: it reduced intermediate storage but executed
+6.1% more instructions and consumed 7.7% more cycles in `perf stat`. The
+rolling window delays filtering so prediction sees unfiltered neighbors;
+it retains three macroblock rows when sliding to supply the filter and the
+RGB upsampling pair across the seam. The worker shares a bounded YUV queue
+with the decoder and releases each strip only after its last chroma use.
+
+On the 33.36 MP Florencia image, single-process peak RSS fell from
+53,112 KiB to 7,688 KiB. Across the 28-photo run, `perf stat` counted about
+153,000 page faults for ordinary PPM versus 18,800 for streaming. The generic
+cache-miss counter increased, so these results do not show fewer cache misses.
+The worker increased context switches but won in elapsed time with two cores.
+
+GCC 15 native and GCC 16 portable builds matched the previous decoder
+byte-for-byte in all output modes on 473 inputs, including boundary sizes.
+All PPM modes matched libwebp and both streaming modes reported output
+failure on `/dev/full`. The binaries remain syscall-only.

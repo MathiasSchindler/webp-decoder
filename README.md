@@ -32,6 +32,16 @@ Use `-yuvf input.webp output.i420` for raw, filtered I420 or `-yuv` for
 unfiltered I420. Raw output has no header; it contains Y, U, and V planes in
 that order.
 
+For large images, `-ppm-stream` uses less memory, and `-ppm-worker` uses
+a second process for faster output when another CPU core is available:
+
+```sh
+./build/decoder -ppm-stream input.webp > output.ppm
+./build/decoder -ppm-worker input.webp > output.ppm
+```
+
+Both write to standard output. If decoding fails, discard the partial output.
+
 The decoder supports simple lossy WebP files with one VP8 key frame and one
 coefficient partition. It does not support lossless WebP, transparency,
 animation, or the extended WebP container (including files with metadata

@@ -21,4 +21,5 @@ void vp8_filter_subblock_v_edge_sse2(uint8_t* src_q0,
                                      int interior_limit,
                                      int hev_threshold,
                                      int rows);
+void vp8_filter_subblock_v_luma_sse2(uint8_t* src, int stride, int edge_limit, int interior_limit, int hev_threshold);
 #endif

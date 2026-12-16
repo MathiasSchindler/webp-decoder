@@ -29,6 +29,9 @@ Core VP8/WebP decoding (lossy still images):
   macroblock coefficients and avoids frame-sized coefficient arrays.
 - Pixel-output commands keep padded plane strides until output; I420 writes
   only visible bytes. Diagnostic paths can still buffer the frame for tracing.
+- `-ppm-stream` reconstructs and filters in a bounded window, and
+  `-ppm-worker` overlaps that decode with RGB conversion and writing.
+  Both are opt-in and write to standard output.
 - x86_64 builds include guarded SIMD helpers for loopfilter edges,
   reconstruction block add/clamp, and YUV-to-RGB formatting; `NATIVE=0` builds
   still compile with the baseline x86-64 ISA.
@@ -197,7 +200,8 @@ Current allocation hotspots:
 - VP8 syntax storage: per-frame macroblock metadata; frame-sized coefficient
   arrays are used by buffered diagnostic paths, not by normal pixel output
 - token decode scratch: macroblock prediction records plus above/left contexts
-- reconstruction output: a padded I420 image for normal output
+- reconstruction output: a padded I420 image for ordinary output, or an
+  eight-macroblock-row YUV window for streamed PPM
 - RGB/PNG output scratch: batched RGB rows and the PNG IDAT buffer
 
 `Yuv420Image` stores Y/U/V planes in one contiguous allocation. Normal output

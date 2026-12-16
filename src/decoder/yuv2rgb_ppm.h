@@ -18,3 +18,7 @@ int yuv420_write_ppm_fd(int fd, const Yuv420Image* img);
 
 // Same output as yuv420_write_ppm_fd, with opt-in per-stage timings.
 int yuv420_write_ppm_fd_profiled(int fd, const Yuv420Image* img, Yuv420PpmProfile* profile);
+
+// Decode straight to PPM using a bounded reconstruction window.
+int vp8_write_ppm_stream_fd(int fd, ByteSpan vp8_payload);
+int vp8_write_ppm_worker_fd(int fd, ByteSpan vp8_payload);

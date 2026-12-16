@@ -56,3 +56,10 @@ int vp8_reconstruct_keyframe_yuv_filtered_profiled(const Vp8KeyFrameHeader* kf, 
 // Both return visible dimensions with macroblock-padded strides.
 int vp8_decode_reconstruct_keyframe_yuv(ByteSpan vp8_payload, Yuv420Image* out);
 int vp8_decode_reconstruct_keyframe_yuv_filtered(ByteSpan vp8_payload, Yuv420Image* out);
+
+// Each visit exposes filtered rows up to (but not including) ready_y, with
+// window_y giving the position of the window's first luma row in the image.
+// The window is borrowed until the callback returns.
+typedef int (*Vp8YuvRowsVisitor)(void* user, const Yuv420Image* window, uint32_t window_y, uint32_t ready_y);
+int vp8_decode_keyframe_filtered_rows(ByteSpan vp8_payload, const Vp8KeyFrameHeader* kf,
+                                      Vp8YuvRowsVisitor visitor, void* user);

@@ -817,6 +817,18 @@ static uint8_t* alloc_mb_flags(uint32_t mb_total) {
 	return p;
 }
 
+static void reconstruct_visited_mb(Yuv420Image* pad, const Vp8DecodedFrame* decoded, const DequantFactors dqf[4],
+                                    uint32_t mb_index, const Vp8MacroblockSyntax* syntax,
+                                    const Vp8MacroblockCoeffs* coeffs) {
+	const ReconCoeffView view = {
+		.y2 = coeffs->y2,
+		.y = &coeffs->y[0][0],
+		.u = &coeffs->u[0][0],
+		.v = &coeffs->v[0][0],
+	};
+	reconstruct_macroblock_keyframe(pad, decoded, dqf, mb_index, syntax, &view, NULL);
+}
+
 static int fused_recon_visit(void* user, uint32_t mb_index, const Vp8MacroblockSyntax* syntax,
                              const Vp8MacroblockCoeffs* coeffs) {
 	FusedReconState* state = (FusedReconState*)user;
@@ -844,13 +856,7 @@ static int fused_recon_visit(void* user, uint32_t mb_index, const Vp8MacroblockS
 		state->decoded->ymode[mb_index] = syntax->ymode;
 	}
 
-	ReconCoeffView view = {
-		.y2 = coeffs->y2,
-		.y = &coeffs->y[0][0],
-		.u = &coeffs->u[0][0],
-		.v = &coeffs->v[0][0],
-	};
-	reconstruct_macroblock_keyframe(&state->pad, state->decoded, state->dqf, mb_index, syntax, &view, NULL);
+	reconstruct_visited_mb(&state->pad, state->decoded, state->dqf, mb_index, syntax, coeffs);
 	return 0;
 }
 
@@ -907,4 +913,91 @@ int vp8_decode_reconstruct_keyframe_yuv(ByteSpan vp8_payload, Yuv420Image* out) 
 
 int vp8_decode_reconstruct_keyframe_yuv_filtered(ByteSpan vp8_payload, Yuv420Image* out) {
 	return vp8_decode_reconstruct_keyframe_yuv_internal(vp8_payload, out, 1);
+}
+
+enum { ROLLING_MB_ROWS = 8, ROLLING_KEEP_ROWS = 3 };
+
+typedef struct {
+	Vp8DecodedFrame* decoded;
+	Vp8DecodedFrame filter;
+	Yuv420Image pad;
+	DequantFactors dqf[4];
+	uint8_t* flags;
+	uint32_t first_mb_row;
+	Vp8YuvRowsVisitor visitor;
+	void* user;
+} RollingRecon;
+
+static void advance_rolling_window(RollingRecon* state) {
+	const uint32_t drop = ROLLING_MB_ROWS - ROLLING_KEEP_ROWS;
+	const size_t luma_row = 16u * state->pad.stride_y;
+	const size_t chroma_row = 8u * state->pad.stride_uv;
+	const size_t cols = state->filter.mb_cols;
+	memmove(state->pad.y, state->pad.y + drop * luma_row, ROLLING_KEEP_ROWS * luma_row);
+	memmove(state->pad.u, state->pad.u + drop * chroma_row, ROLLING_KEEP_ROWS * chroma_row);
+	memmove(state->pad.v, state->pad.v + drop * chroma_row, ROLLING_KEEP_ROWS * chroma_row);
+	if (state->filter.segment_id) {
+		memmove(state->filter.segment_id, state->filter.segment_id + drop * cols, ROLLING_KEEP_ROWS * cols);
+	}
+	memmove(state->filter.has_coeff, state->filter.has_coeff + drop * cols, ROLLING_KEEP_ROWS * cols);
+	memmove(state->filter.ymode, state->filter.ymode + drop * cols, ROLLING_KEEP_ROWS * cols);
+	state->first_mb_row += drop;
+}
+
+static int rolling_recon_visit(void* user, uint32_t mb, const Vp8MacroblockSyntax* syntax,
+                               const Vp8MacroblockCoeffs* coeffs) {
+	RollingRecon* state = (RollingRecon*)user;
+	const uint32_t cols = state->decoded->mb_cols;
+	if (mb == 0) {
+		state->filter = *state->decoded;
+		state->filter.mb_rows = ROLLING_MB_ROWS;
+		state->filter.mb_total = cols * ROLLING_MB_ROWS;
+		if (yuv420_alloc_internal(&state->pad, cols * 16u, 16u * ROLLING_MB_ROWS, 0) != 0) return -1;
+		const size_t mb_slots = state->filter.mb_total;
+		state->flags = (uint8_t*)malloc(3u * mb_slots);
+		if (!state->flags) return -1;
+		state->filter.segment_id = state->filter.segmentation_enabled ? state->flags : NULL;
+		state->filter.has_coeff = state->flags + mb_slots;
+		state->filter.ymode = state->flags + 2u * mb_slots;
+		dequant_init(state->dqf, state->decoded);
+	}
+
+	const uint32_t row = mb / cols;
+	const uint32_t col = mb - row * cols;
+	if (row - state->first_mb_row == ROLLING_MB_ROWS) advance_rolling_window(state);
+	const uint32_t local_row = row - state->first_mb_row;
+	const uint32_t index = local_row * cols + col;
+	if (state->filter.segment_id) state->filter.segment_id[index] = syntax->segment_id;
+	state->filter.has_coeff[index] = syntax->has_coeff;
+	state->filter.ymode[index] = syntax->ymode;
+	reconstruct_visited_mb(&state->pad, &state->filter, state->dqf, index, syntax, coeffs);
+
+	// Prediction still needs this row unfiltered. Filtering the preceding
+	// row settles the boundary of the row before it, which can now be emitted.
+	if (col + 1u == cols && row != 0) {
+		if (vp8_loopfilter_apply_row(&state->pad, &state->filter, local_row - 1u) != 0) return -1;
+		if (row > 1u && state->visitor(state->user, &state->pad, state->first_mb_row * 16u, (row - 1u) * 16u) != 0)
+			return -1;
+	}
+	return 0;
+}
+
+int vp8_decode_keyframe_filtered_rows(ByteSpan vp8_payload, const Vp8KeyFrameHeader* kf,
+                                      Vp8YuvRowsVisitor visitor, void* user) {
+	if (!kf || !visitor) {
+		errno = EINVAL;
+		return -1;
+	}
+	Vp8DecodedFrame decoded;
+	RollingRecon state = {.decoded = &decoded, .visitor = visitor, .user = user};
+	int rc = vp8_decode_decoded_frame_visit_macroblocks(vp8_payload, &decoded, rolling_recon_visit, &state);
+	if (rc == 0) {
+		const uint32_t last_row = decoded.mb_rows - state.first_mb_row - 1u;
+		rc = vp8_loopfilter_apply_row(&state.pad, &state.filter, last_row);
+		if (rc == 0) rc = visitor(user, &state.pad, state.first_mb_row * 16u, kf->height);
+	}
+	free(state.flags);
+	yuv420_free(&state.pad);
+	vp8_decoded_frame_free(&decoded);
+	return rc;
 }

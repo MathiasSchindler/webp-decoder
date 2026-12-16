@@ -26,6 +26,8 @@ static void usage(void) {
 	fmt_write_str(2, "  decoder -probe <file.webp>\n");
 	fmt_write_str(2, "  decoder -dump_mb <file.webp> [mb_index]\n");
 	fmt_write_str(2, "  decoder -ppm <file.webp> <out.ppm>\n");
+	fmt_write_str(2, "  decoder -ppm-stream <file.webp> > <out.ppm>\n");
+	fmt_write_str(2, "  decoder -ppm-worker <file.webp> > <out.ppm>\n");
 	fmt_write_str(2, "  decoder -png <file.webp> <out.png>\n");
 	fmt_write_str(2, "  decoder -profile_stages <file.webp> <out.ppm>\n");
 	fmt_write_str(2, "  decoder -profile_micro <file.webp> <out.ppm>\n");
@@ -776,6 +778,28 @@ static int cmd_ppm(const char* in_path, const char* out_path) {
 	return 0;
 }
 
+static int cmd_ppm_stream(const char* in_path, int worker) {
+	ByteSpan file;
+	if (os_map_file_readonly(in_path, &file) != 0) {
+		fmt_write_str(2, "error: cannot open/map file\n");
+		return 1;
+	}
+	WebPContainer c;
+	if (webp_parse_simple_lossy(file, &c) != 0) {
+		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		os_unmap_file(file);
+		return 1;
+	}
+	ByteSpan vp8_payload = {file.data + c.vp8_chunk_offset, c.vp8_chunk_size};
+	const int rc = worker ? vp8_write_ppm_worker_fd(1, vp8_payload) : vp8_write_ppm_stream_fd(1, vp8_payload);
+	os_unmap_file(file);
+	if (rc != 0) {
+		fmt_write_str(2, "error: streaming PPM decode or write failed\n");
+		return 1;
+	}
+	return 0;
+}
+
 static int cmd_png(const char* in_path, const char* out_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
@@ -1403,6 +1427,13 @@ int main(int argc, char** argv) {
 			return 2;
 		}
 		return cmd_ppm(argv[2], argv[3]);
+	}
+	if (strcmp(argv[1], "-ppm-stream") == 0 || strcmp(argv[1], "-ppm-worker") == 0) {
+		if (argc != 3) {
+			usage();
+			return 2;
+		}
+		return cmd_ppm_stream(argv[2], strcmp(argv[1], "-ppm-worker") == 0);
 	}
 	if (argv[1][0] == '-' && argv[1][1] == 'p' && argv[1][2] == 'n' && argv[1][3] == 'g' && argv[1][4] == '\0') {
 		if (argc != 4) {

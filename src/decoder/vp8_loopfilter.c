@@ -244,12 +244,16 @@ static void calc_params_keyframe(const Vp8DecodedFrame* decoded, uint32_t mb, in
 	} while (0)
 
 static int vp8_loopfilter_apply_keyframe_internal(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded,
-                                                  Vp8LoopfilterProfile* profile) {
+                                                  Vp8LoopfilterProfile* profile, uint32_t first_row, uint32_t rows) {
 	if (!padded_img || !decoded) {
 		errno = EINVAL;
 		return -1;
 	}
 	if (padded_img->width != decoded->mb_cols * 16u || padded_img->height != decoded->mb_rows * 16u) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (first_row > decoded->mb_rows || rows > decoded->mb_rows - first_row) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -259,14 +263,13 @@ static int vp8_loopfilter_apply_keyframe_internal(Yuv420Image* padded_img, const
 	}
 
 	uint32_t mb_cols = decoded->mb_cols;
-	uint32_t mb_rows = decoded->mb_rows;
 	int stride_y = (int)padded_img->stride_y;
 	int stride_uv = (int)padded_img->stride_uv;
 	int constant_params = !decoded->segmentation_enabled && !decoded->lf_delta_enabled;
 	int base_edge_limit = 0, base_interior_limit = 0, base_hev_threshold = 0;
 	if (constant_params) calc_params_keyframe(decoded, 0, &base_edge_limit, &base_interior_limit, &base_hev_threshold);
 
-	for (uint32_t mb_r = 0; mb_r < mb_rows; mb_r++) {
+	for (uint32_t mb_r = first_row; mb_r < first_row + rows; mb_r++) {
 		uint8_t* y_row = padded_img->y + (size_t)mb_r * 16u * padded_img->stride_y;
 		uint8_t* u_row = padded_img->u + (size_t)mb_r * 8u * padded_img->stride_uv;
 		uint8_t* v_row = padded_img->v + (size_t)mb_r * 8u * padded_img->stride_uv;
@@ -338,16 +341,19 @@ static int vp8_loopfilter_apply_keyframe_internal(Yuv420Image* padded_img, const
 				}
 
 				if (filter_subblocks) {
+#if defined(VP8_LOOPFILTER_HAVE_SSE2)
+					if (!profile) {
+						vp8_filter_subblock_v_luma_sse2(y, stride_y, edge_limit, interior_limit, hev_threshold);
+					} else
+#endif
+					{
+						for (int x = 4; x < 16; x += 4) {
+							uint64_t t0 = profile ? os_monotonic_raw_ns() : 0;
+							filter_subblock_v_edge(y + x, stride_y, edge_limit, interior_limit, hev_threshold, 2);
+							LF_PROFILE_ADD(normal_vertical_sub_luma_ns, normal_vertical_sub_luma_calls, t0);
+						}
+					}
 					uint64_t t0 = profile ? os_monotonic_raw_ns() : 0;
-					filter_subblock_v_edge(y + 4, stride_y, edge_limit, interior_limit, hev_threshold, 2);
-					LF_PROFILE_ADD(normal_vertical_sub_luma_ns, normal_vertical_sub_luma_calls, t0);
-					t0 = profile ? os_monotonic_raw_ns() : 0;
-					filter_subblock_v_edge(y + 8, stride_y, edge_limit, interior_limit, hev_threshold, 2);
-					LF_PROFILE_ADD(normal_vertical_sub_luma_ns, normal_vertical_sub_luma_calls, t0);
-					t0 = profile ? os_monotonic_raw_ns() : 0;
-					filter_subblock_v_edge(y + 12, stride_y, edge_limit, interior_limit, hev_threshold, 2);
-					LF_PROFILE_ADD(normal_vertical_sub_luma_ns, normal_vertical_sub_luma_calls, t0);
-					t0 = profile ? os_monotonic_raw_ns() : 0;
 					filter_subblock_v_edge(u + 4, stride_uv, edge_limit, interior_limit, hev_threshold, 1);
 					LF_PROFILE_ADD(normal_vertical_sub_chroma_ns, normal_vertical_sub_chroma_calls, t0);
 					t0 = profile ? os_monotonic_raw_ns() : 0;
@@ -400,11 +406,15 @@ static void loopfilter_profile_zero(Vp8LoopfilterProfile* profile) {
 }
 
 int vp8_loopfilter_apply_keyframe(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded) {
-	return vp8_loopfilter_apply_keyframe_internal(padded_img, decoded, NULL);
+	return vp8_loopfilter_apply_keyframe_internal(padded_img, decoded, NULL, 0, decoded ? decoded->mb_rows : 0);
 }
 
 int vp8_loopfilter_apply_keyframe_profiled(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded,
                                            Vp8LoopfilterProfile* profile) {
 	loopfilter_profile_zero(profile);
-	return vp8_loopfilter_apply_keyframe_internal(padded_img, decoded, profile);
+	return vp8_loopfilter_apply_keyframe_internal(padded_img, decoded, profile, 0, decoded ? decoded->mb_rows : 0);
+}
+
+int vp8_loopfilter_apply_row(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded, uint32_t row) {
+	return vp8_loopfilter_apply_keyframe_internal(padded_img, decoded, NULL, row, 1);
 }

@@ -42,3 +42,5 @@ typedef struct Vp8LoopfilterProfile {
 int vp8_loopfilter_apply_keyframe(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded);
 int vp8_loopfilter_apply_keyframe_profiled(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded,
                                            Vp8LoopfilterProfile* profile);
+// Filter a single macroblock row in an aligned window, including its top edge.
+int vp8_loopfilter_apply_row(Yuv420Image* padded_img, const Vp8DecodedFrame* decoded, uint32_t row);

@@ -43,7 +43,10 @@ enum {
 	__NR_munmap = 11,
 	__NR_fstat = 5,
 	__NR_writev = 20,
+	__NR_pipe = 22,
+	__NR_fork = 57,
 	__NR_exit = 60,
+	__NR_wait4 = 61,
 	__NR_openat = 257,
 };
 
@@ -94,6 +97,33 @@ ssize_t writev(int fd, const struct iovec* iov, int iovcnt) {
 		return -1;
 	}
 	return (ssize_t)r;
+}
+
+int pipe(int fds[2]) {
+	long r = sys_call1(__NR_pipe, (long)fds);
+	if (r < 0) {
+		*__errno_location() = (int)-r;
+		return -1;
+	}
+	return 0;
+}
+
+pid_t fork(void) {
+	long r = sys_call1(__NR_fork, 0);
+	if (r < 0) {
+		*__errno_location() = (int)-r;
+		return -1;
+	}
+	return (pid_t)r;
+}
+
+pid_t waitpid(pid_t pid, int* status, int options) {
+	long r = sys_call6(__NR_wait4, pid, (long)status, options, 0, 0, 0);
+	if (r < 0) {
+		*__errno_location() = (int)-r;
+		return -1;
+	}
+	return (pid_t)r;
 }
 
 int close(int fd) {

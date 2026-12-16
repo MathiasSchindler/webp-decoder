@@ -101,6 +101,16 @@ PY
     exit 1
   fi
 
+  for mode in -ppm-stream -ppm-worker; do
+    if ! "$DECODER" "$mode" "$f" >"$ours"; then
+      echo "FAIL: decoder $mode failed: $f" >&2
+      exit 1
+    fi
+    if ! cmp -s "$ours" "$oracle"; then
+      echo "FAIL: PPM mismatch in $mode: $f" >&2
+      exit 1
+    fi
+  done
 done
 
-echo "OK: decoder -ppm matches dwebp -ppm byte-identically for $count files";
+echo "OK: decoder PPM modes match dwebp -ppm byte-identically for $count files"
