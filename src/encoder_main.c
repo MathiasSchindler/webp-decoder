@@ -10,6 +10,7 @@
 #include "encoder/enc_vp8_tokens.h"
 #include "encoder/enc_loopfilter.h"
 #include "encoder/enc_recon.h"
+#include "vp8/vp8_partitions.h"
 
 typedef enum {
 	ENC_MODE_BPRED = 0,
@@ -21,13 +22,14 @@ typedef enum {
 static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "Usage: ");
 	fmt_write_str(OS_STDERR, argv0);
-	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter|--no-loopfilter|--loopfilter-auto] [--segmentation] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
+	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--partitions <1|2|4|8>] [--loopfilter|--no-loopfilter|--loopfilter-auto] [--segmentation] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
 	                 "\n"
 	                 "Standalone VP8 keyframe (lossy) encoder producing a simple WebP container.\n"
 	                 "\n"
 	                 "Options:\n"
 	                 "  --q <0..100>           Quality (mapped to VP8 qindex). Default: 75\n"
 	                 "  --mode <bpred|bpred-rdo|i16|dc>  Intra mode strategy. Default: bpred-rdo\n"
+	                 "  --partitions <1|2|4|8>  Number of VP8 token partitions. Default: 1\n"
 	                 "  --loopfilter | --lf    Enable fixed quantizer-based deblocking\n"
 	                 "  --no-loopfilter      Disable deblocking\n"
 	                 "  --loopfilter-auto    Select deblocking from reconstructed edges (bpred-rdo default)\n"
@@ -88,6 +90,7 @@ static int parse_mode(const char* s, EncMode* out) {
 
 int main(int argc, char** argv) {
 	int quality = 75;
+	int token_partitions = 1;
 	int loopfilter_override = -1;
 	int enable_mb_skip = 0;
 	int enable_segmentation = 0;
@@ -118,6 +121,15 @@ int main(int argc, char** argv) {
 		if (argi + 1 < argc && strcmp(argv[argi], "--mode") == 0) {
 			if (parse_mode(argv[argi + 1], &mode) != 0) {
 				usage(argv[0]);
+				return 2;
+			}
+			argi += 2;
+			continue;
+		}
+		if (strcmp(argv[argi], "--partitions") == 0) {
+			if (argi + 1 >= argc || parse_int(argv[argi + 1], &token_partitions) != 0 ||
+			    !vp8_token_partition_count_valid((unsigned)token_partitions)) {
+				fmt_write_str(OS_STDERR, "error: --partitions must be 1, 2, 4, or 8\n");
 				return 2;
 			}
 			argi += 2;
@@ -412,21 +424,13 @@ int main(int argc, char** argv) {
 		if (!auto_filter) enc_vp8_loopfilter_from_qindex(qindex, &filter);
 		lf = &filter;
 	}
-	if (mode == ENC_MODE_DC) {
-		rc = enc_vp8_build_keyframe_dc_coeffs_ex(img.width, img.height, qindex,
-		                                        0, 0, 0, 0, 0, lf,
-		                                        coeffs, coeffs_count, &vp8, &vp8_size);
-	} else if (mode == ENC_MODE_I16) {
-		rc = enc_vp8_build_keyframe_i16_coeffs_ex(img.width, img.height, qindex,
-		                                         0, 0, 0, 0, 0, y_modes, uv_modes, lf,
-		                                         coeffs, coeffs_count, &vp8, &vp8_size);
-	} else {
-		rc = enc_vp8_build_keyframe_intra_coeffs_ex_probs(img.width, img.height, qindex,
-		                                                 0, 0, 0, 0, 0, enable_mb_skip,
-		                                                 y_modes, uv_modes, b_modes, lf,
-		                                                 token_probs_mode, segmentation,
-		                                                 coeffs, coeffs_count, &vp8, &vp8_size);
-	}
+	const int bpred = mode == ENC_MODE_BPRED || mode == ENC_MODE_BPRED_RDO;
+	rc = enc_vp8_build_keyframe_intra_coeffs_ex_probs(img.width, img.height, qindex,
+	                                                 0, 0, 0, 0, 0, bpred && enable_mb_skip,
+	                                                 y_modes, uv_modes, b_modes, lf,
+	                                                 bpred ? token_probs_mode : ENC_VP8_TOKEN_PROBS_DEFAULT,
+	                                                 segmentation, (unsigned)token_partitions,
+	                                                 coeffs, coeffs_count, &vp8, &vp8_size);
 	free(segments.ids);
 
 	if (rc != 0 || !vp8 || vp8_size == 0) {

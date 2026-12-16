@@ -64,3 +64,32 @@ int vp8_parse_keyframe_header(ByteSpan vp8_payload, Vp8KeyFrameHeader* out) {
 
 	return 0;
 }
+
+int vp8_split_token_partitions(ByteSpan payload, uint32_t first_partition_len, unsigned count,
+                               ByteSpan parts[VP8_MAX_TOKEN_PARTITIONS]) {
+	if (!parts || !payload.data || !vp8_token_partition_count_valid(count) ||
+	    payload.size < 10u || first_partition_len > payload.size - 10u) {
+		errno = EINVAL;
+		return -1;
+	}
+	const size_t table_off = 10u + (size_t)first_partition_len;
+	const size_t table_size = 3u * (count - 1u);
+	if (table_size > payload.size - table_off) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	const uint8_t* sizes = payload.data + table_off;
+	size_t off = table_off + table_size;
+	for (unsigned i = 0; i + 1u < count; i++) {
+		const size_t size = load_u24_le(sizes + 3u * i);
+		if (size > payload.size - off) {
+			errno = EINVAL;
+			return -1;
+		}
+		parts[i] = (ByteSpan){payload.data + off, size};
+		off += size;
+	}
+	parts[count - 1u] = (ByteSpan){payload.data + off, payload.size - off};
+	return 0;
+}

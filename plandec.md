@@ -18,7 +18,7 @@ Core VP8/WebP decoding (lossy still images):
 - RFC 6386 VP8 key-frame decode pipeline:
   - Frame header parsing (key frame)
   - Boolean entropy decoder
-  - Macroblock token decode (currently assumes token partitions = 1)
+  - Macroblock token decode with 1, 2, 4, or 8 token partitions
   - Inverse transforms + intra prediction + reconstruction to I420
   - In-loop deblocking filter
 - Output formats:
@@ -58,7 +58,7 @@ Engineering / build system status:
 
 - Container scope: “simple lossy” WebP only (no `VP8X`, `ALPH`, `ANIM`/`ANMF`, `VP8L`).
 - VP8 scope: key frames only (no inter frames).
-- Token partitions: coefficient token decoding currently supports `Total partitions: 1` only.
+- Token partitions: coefficient token decoding supports 1, 2, 4, or 8 partitions.
 
 ## Libwebp parity matrix (decoder)
 
@@ -83,7 +83,7 @@ Local snapshot after broadening the decoder gates:
 | --- | --- | --- |
 | Simple RIFF/WebP + `VP8 ` still image | Supported when the file is exactly `RIFF`/`WEBP` with one `VP8 ` chunk and no extra chunks. | Header and pixel gates compare against `webpinfo`/`dwebp` across the simple-lossy corpus. |
 | VP8 key frames | Supported. The decode path includes boolean entropy decode, intra prediction, inverse transforms, deblocking, fixed-point YUV→RGB, PPM, and RGB8 PNG output. | `m5` syntax smoke plus `m6`/`m7`/`m8` byte-exact gates. |
-| Token partitions | Only `Total partitions: 1` is decoded. Valid streams with 2/4/8 token partitions remain unsupported. | Need generated/curated >1 partition vectors, then pixel parity gates. |
+| Token partitions | Supports 1, 2, 4, and 8 token partitions. | The Commons oracle suite verifies all four layouts and rejects malformed partition sizes. |
 | VP8 profiles / segmentation / filters | Profiles 0 and 1 are covered by the local corpus; segmentation and both normal/simple filters are exercised. Profiles 2/3 are not yet explicitly covered. | Keep byte-exact gates; add explicit profile 2/3 vectors before claiming full VP8 profile parity. |
 | `VP8X` extended container | Unsupported. The parser intentionally rejects extra chunks today. | Add a safe chunk iterator, VP8X canvas/flag validation, and negative fixtures. |
 | Alpha (`ALPH`) | Unsupported. There is no alpha decode, compositing policy, or RGBA PNG output. | After VP8X, add lossy+alpha vectors and byte-exact RGBA output checks vs `dwebp -png`. |
@@ -95,8 +95,8 @@ Local snapshot after broadening the decoder gates:
 
 1. **Lock current-scope correctness first.** Keep all simple lossy VP8 corpora,
    including generated Commons WebPs, in the byte-exact YUV/PPM/PNG gates.
-2. **Expand format parity:** implement multi-token partitions, then VP8X
-   chunk iteration/metadata skipping, then alpha output policy.
+2. **Expand format parity:** add VP8X chunk iteration and metadata
+   handling, then alpha output policy.
 3. **Broader libwebp parity:** add VP8L lossless and animation only after
    still-image extended-container support is stable.
 4. **Speed work:** continue benchmarking only with frozen format/pixel gates, so
@@ -105,15 +105,6 @@ Local snapshot after broadening the decoder gates:
 ## Future work / roadmap ideas
 
 This is intentionally a grab bag of good next steps; you can pick items based on goals (feature completeness vs hardening vs size/perf).
-
-### 1) Token partitions > 1 (VP8)
-
-Goal: support bitstreams with `Total partitions` in {2, 4, 8}.
-
-- Implement multi-partition token stream dispatch per RFC 6386 (partition size table already exists).
-- Add/curate test vectors that actually exercise >1 partitions, then add an oracle-backed script.
-
-Why it matters: real encoders can emit multiple token partitions; without them the decoder will reject valid VP8.
 
 ### 2) Extended WebP container (`VP8X`) and metadata
 

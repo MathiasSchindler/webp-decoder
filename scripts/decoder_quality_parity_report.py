@@ -162,9 +162,9 @@ def main() -> int:
         ),
         (
             "Token partitions",
-            "Only `Total partitions: 1` is decoded; 2/4/8 partition streams remain unsupported.",
+            "Supports 1, 2, 4, and 8 token partitions in raster macroblock row order.",
             fmt_counter(info_counts["Total partitions"]),
-            "Need generated or curated >1 partition vectors, then extend `m4` and pixel gates.",
+            "The Commons oracle suite tests each layout against `dwebp` and the streaming decoder.",
         ),
         (
             "VP8 profiles / filters / segmentation",
@@ -208,7 +208,7 @@ def main() -> int:
     print("## Prioritized roadmap")
     print()
     print("1. **Strengthen current-scope gates**: keep all simple lossy VP8 corpora, including `images/commons/generated-webp`, in byte-exact YUV/PPM/PNG validation.")
-    print("2. **Format parity before speed**: implement multi-token partitions, then VP8X chunk iteration/metadata skipping, then alpha output policy.")
+    print("2. **Format parity before speed**: add VP8X chunk iteration/metadata handling, then alpha output policy.")
     print("3. **Broader libwebp parity**: add VP8L lossless and animation only after still-image extended-container support is stable.")
     print("4. **Speed work**: benchmark only within a frozen feature gate so optimizations cannot hide format or pixel regressions.")
     if failures:

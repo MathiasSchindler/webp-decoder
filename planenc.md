@@ -1,9 +1,9 @@
 # Encoder plan / status (PNG → lossy WebP VP8)
 
-Started 2026-01-08. This is the implementation status and milestone record for
-the [lossy WebP encoder](README.md#encode-png). The completed milestones below
-retain their original acceptance criteria; [features.md](features.md) covers
-outstanding work and [encoder.md](encoder.md) covers quality tuning.
+Started 2026-01-08. This is the implementation status and open roadmap for
+the [lossy WebP encoder](README.md#encode-png). [features.md](features.md)
+describes format extensions, and [encoder.md](encoder.md) records measured
+quality and speed work.
 
 Design philosophy (same as the decoder work):
 
@@ -32,7 +32,7 @@ Important note up front: a practical encoder will not be bit-identical to libweb
   alpha. The decoder expands grayscale to RGB and takes the high byte of
   16-bit samples; the encoder ignores alpha.
 - Output: simple lossy WebP (`RIFF`/`WEBP` + one `VP8 ` chunk), with one
-  key frame and one token partition. Segmentation is opt-in in `bpred-rdo`.
+  key frame and 1, 2, 4, or 8 token partitions. Segmentation is opt-in in `bpred-rdo`.
 - Implemented modes: `dc`, `i16`, `bpred`, and the default `bpred-rdo`.
   Adaptive coefficient probabilities are enabled by default in the
   B_PRED modes. Loopfilter selection defaults to automatic for `bpred-rdo` and
@@ -65,6 +65,10 @@ Current CLI:
 
 - `./build/encoder <in.png> <out.webp>` encodes lossy VP8 (defaults: `--q 75`, `--mode bpred-rdo`)
 - `./build/encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
+- `--partitions 1|2|4|8` selects the number of VP8 token partitions.
+  One is the default; the writer is serial at every setting.
+- `--bpred-rdo-signal entropy` estimates 4×4 mode signaling from the
+  actual above and left VP8 modes. The default remains `proxy`.
 - `--loopfilter-auto` selects a deblocking level from reconstructed edges
   and is the `bpred-rdo` default. `--loopfilter` forces the fixed qindex
   mapping, and `--no-loopfilter` disables deblocking.
@@ -89,29 +93,22 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 
 ---
 
-## Milestone status
+## Open milestones
 
 | # | Milestone | Status | Primary module |
 |---:|---|---|---|
-| 0 | PNG reader (minimal subset) | Done | `src/encoder/enc_png.c` |
-| 1 | WebP container writer | Done | `src/encoder/enc_riff.c` |
-| 3 | Minimal VP8 key frame (solid 16×16) | Done | `src/encoder/enc_vp8_miniframe.c` |
-| 4 | Arbitrary dimensions + padding/cropping | Done | `src/encoder/enc_pad.c` |
-| 5 | RGB→YUV420 (deterministic) | Done | `src/encoder/enc_rgb_to_yuv.c` |
-| 7 | Quantization + `-q` mapping | Done | `src/encoder/enc_quant.c` |
-| 9 | Mode decisions + in-loop recon | Done (I16, B_PRED and B_PRED RDO) | `src/encoder/enc_recon.c` |
-| 10 | Loopfilter selection | Done (automatic for `bpred-rdo`) | `src/encoder/enc_loopfilter.c` |
-| 11 | Segmentation | Done (opt-in two-segment RDO) | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
-| 12 | Token partitions > 1 | Not started | `src/encoder/enc_vp8_tokens.c` |
+| 11 | Safe default segmentation | Opt-in implemented; default selection open | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
 | 13 | `VP8X` + metadata chunks | Not started | `src/encoder/enc_riff.c` |
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
 | 15 | Lossless (`VP8L`) | Not started | (new module) |
 | 16 | Hardening/fuzzing | Not started | cross-cutting |
+| 17 | Coefficient trellis quantization | Proposed | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| 18 | Faster RDO candidate search | Proposed | `src/encoder/enc_recon.c` |
+| 19 | Parallel token writing | Proposed | `src/encoder/enc_vp8_tokens.c`, `src/platform/` |
 
-Completed foundations are covered by the [M2 bool round trip](scripts/enc_m02_bool_selftest.sh),
-[M6 transform manifest](scripts/enc_m06_intra_check.sh), and
-[M8 token round trip](scripts/enc_m08_tokens_check.sh). Their implementation
-steps are no longer part of the roadmap.
+Completed milestones remain covered by the [regression gates](scripts/README.md).
+The Commons suite includes a round trip for every partition count, and
+[encoder.md](encoder.md) records the mode-cost and partition measurements.
 
 ## Test data layout (repo contract)
 
@@ -139,192 +136,7 @@ Additionally, use our own decoder as a cross-check:
 
 ---
 
-## Milestones (incremental and test-gated)
-
-### M0 — Scaffolding + PNG reader (`src/encoder/enc_png.c`)
-
-Goal: reliably load PNG input into RGB(A) buffers.
-
-Implement:
-
-- Minimal PNG decoder for inputs (likely reuse existing PNG logic patterns, but this time *reading* PNG)
-  - Keep it tiny: support only what we need at first
-  - Recommended initial subset: PNG 8-bit RGB/RGBA, no interlace, no palette
-
-Tests:
-
-- For each `images/synthetic/tiny/png-in/*.png`, decode to RGB and hash bytes
-- Gate via `scripts/enc_m00_png_check.sh` (compares against `scripts/enc_m00_png_expected.txt`)
-- Optional: cross-check with a known-good decoder (e.g. `python3 -c` via Pillow if available, or `ffmpeg`)
-
-Deliverable artifact:
-
-- Deterministic manifest for PNG inputs: `scripts/enc_m00_png_expected.txt`
-
-Notes (current behavior):
-
-- Supports common real-world dynamic-Huffman PNGs (zlib/DEFLATE) and propagates meaningful `errno` values on failure.
-
-### M1 — WebP container writer (RFC 9649) (`src/encoder/enc_riff.c`)
-
-Goal: write a correct RIFF/WebP container with a placeholder `VP8 ` chunk.
-
-Implement:
-
-- RIFF header + size fields
-- `WEBP` signature
-- One `VP8 ` chunk with payload bytes
-- Correct padding to even sizes
-
-Tests:
-
-- `scripts/enc_m01_webp_container_smoke.sh` (wraps existing `images/synthetic/tiny/webp/*.webp` VP8 payloads and validates with `webpinfo`)
-- Size fields match actual file length
-
-### M3 — Minimal VP8 bitstream that decodes (solid-color 16×16)
-
-Goal: produce a valid VP8 key frame that decodes to a constant image.
-
-Status: **Done**.
-
-Implementation notes (current narrow subset):
-
-- Emits a single-macroblock (16×16) keyframe with `DC_PRED` for Y and UV.
-- Token partition is “all EOB” (no residual coefficients).
-- Coefficient probability update flags are all zero (defaults).
-
-Tests:
-
-- `scripts/enc_m03_miniframe_check.sh` (generates a WebP, decodes via our decoder, re-parses output PNG via our PNG reader, checks a pinned RGB hash)
-
-Strategy:
-
-- Start with a **single macroblock** (16×16) and then generalize.
-- Use the simplest prediction choices and zero AC coefficients.
-
-Primary modules: `src/encoder/enc_vp8_miniframe.c`, `src/encoder/enc_vp8_tokens.c`
-
-Implement (VP8 essentials only):
-
-- VP8 frame tag (key frame)
-- Key-frame start code
-- Width/height
-- Minimal header fields (no segmentation, no prob updates)
-- Token encoding for “all blocks EOB” (DC only, AC all zero)
-
-Tests:
-
-- `dwebp -ppm out.webp` succeeds
-- Decode with our decoder and compare to libwebp `dwebp` output bytes
-- For a synthetic solid input PNG (single RGB color), require exact pixel match after round-trip (because the reconstructed frame should be exactly constant)
-
-Deliverable artifact:
-
-- A tiny known-good WebP produced by our encoder whose decoded pixels are exactly known
-
-### M4 — Generalize to arbitrary dimensions (still simple modes)
-
-Primary module: `src/encoder/enc_pad.c`
-
-Goal: handle arbitrary width/height with macroblock padding/cropping rules.
-
-Status: **Done**.
-
-Implement:
-
-- Macroblock grid sizing (ceil/16)
-- Write visible width/height (decoder crops)
-- Emit per-macroblock prediction records and “all EOB” token data for the whole padded grid
-
-Tests:
-
-- `scripts/enc_m04_miniframe_check.sh` (generates a few sizes, decodes via our decoder, hashes RGB bytes)
-- Manual spot check: `make enc_m04_miniframe && ./build/enc_m04_miniframe 31 9 out.webp && ./build/decoder -png out.webp out.png`
-
-### M5 — RGB → YUV420 conversion (spec-consistent)
-
-Primary module: `src/encoder/enc_rgb_to_yuv.c`
-
-Goal: convert input RGB to YUV420 with stable, defined rounding.
-
-Status: **Done**.
-
-Implement:
-
-- Mirror libwebp’s scalar conversion:
-  - BT.601-style *limited-range* Y (offset 16) and U/V (offset 128)
-  - Gamma-compressed chroma averaging (`kGamma=0.80`) during 4:2:0 subsampling
-  - Edge replication for odd sizes (matches libwebp’s last row/column behavior)
-- Alpha is ignored for now (RGBA treated as RGB)
-
-Tests:
-
-- `scripts/enc_m05_yuv_check.sh` (hash-gates I420 bytes for `images/synthetic/tiny/png-in/*.png`)
-- Manual spot check:
-  - `make enc_m05_yuvdump && ./build/enc_m05_yuvdump --i420 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.i420`
-
-### M7 — Quantization + `-q` mapping
-
-Primary module: `src/encoder/enc_quant.c`
-
-Goal: introduce quantization without mixing in mode decisions.
-
-Implement:
-
-- A simple, explicit mapping from `-q` to VP8 quant indices
-- Start with a single global quant (no segmentation, no deltas)
-
-This milestone also locks down the quality→qindex mapping and scalar quantization math
-deterministically, via a manifest of quantized coefficient dumps (no token encoding yet).
-
-Tests:
-
-- `scripts/enc_m07_quant_check.sh` (hash-gates quantized coefficient dumps for `images/synthetic/tiny/png-in/*.png` across a small set of q values)
-- Manual spot check:
-  - `make enc_m07_quantdump && ./build/enc_m07_quantdump --q 75 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.bin`
-
-### M9 — Mode decisions (still simple, deterministic)
-
-Primary module: `src/encoder/enc_recon.c`
-
-Goal: improve quality without exploding complexity.
-
-Implemented (current slice):
-
-- Per-macroblock **I16** luma mode decision among `DC_PRED`, `V_PRED`, `H_PRED`, `TM_PRED` using SAD on predictors built from **reconstructed neighbors**.
-- Per-macroblock **UV (8x8)** mode decision among `DC_PRED`, `V_PRED`, `H_PRED`, `TM_PRED` using SAD on predictors built from **reconstructed neighbors**.
-- Signal chosen `ymode` per macroblock in partition 0 (keyframe ymode tree/probs).
-- Signal chosen `uv_mode` per macroblock in partition 0 (keyframe uv tree/probs).
-- Add `B_PRED` (4x4 luma intra) with per-subblock mode decisions by SAD, signaled in partition 0 (keyframe bmode tree/probs).
-- `bpred-rdo` scores reconstructed distortion and token rate. It supports
-  `proxy`, `entropy`, and `dry-run` rate estimates and defaults to `dry-run`.
-
-Tests:
-
-- Deterministic encode→decode gate over `images/synthetic/tiny/png-in/*.png` and a small quality set.
-  - RGB hash + mode-map hash: `scripts/enc_m09_modeenc_check.sh`
-	- RGB hash + mode-map hash (includes b_modes): `scripts/enc_m09_bpredenc_check.sh`
-- (Future) PSNR/SSIM improves or at least does not regress compared to “always DC_PRED” baseline
-
-### M10 — Loop filter parameter selection
-
-Primary module: `src/encoder/enc_loopfilter.c`
-
-Goal: set loop filter header fields sensibly.
-
-Implemented (current slice):
-
-- Automatic selection tests candidate levels on sampled reconstructed
-  luma and chroma edges. It keeps the fixed level unless the score
-  improves. It is the default for `bpred-rdo`.
-- `--loopfilter` keeps the deterministic qindex mapping; `--no-loopfilter`
-  disables deblocking. Other encoder modes default to off.
-
-Tests:
-
-- `scripts/enc_m10_loopfilter_check.sh` gates `webpinfo -bitstream_info`-extracted header fields across a small quality set.
-- The Commons oracle suite verifies that automatic selection is
-  deterministic, preserves the unfiltered pixels, and matches `dwebp`.
+## Open milestone details
 
 ### M11 — Segmentation (optional but powerful)
 
@@ -351,19 +163,6 @@ Tests:
 - Keep segmentation opt-in until a selection policy avoids meaningful
   regressions across held-out images and metrics.
 
-### M12 — Token partitions > 1
-
-Goal: support multiple token partitions for performance / spec completeness.
-
-Implement:
-
-- Partition splitting and proper size table writing
-
-Tests:
-
-- Ensure `webpinfo` reports `Total partitions` > 1
-- Decode success and stable output
-
 ### M13 — Container extensions and alpha (future)
 
 - `VP8X` parsing and writing
@@ -376,6 +175,29 @@ Goal: make the encoder safe and deterministic.
 - Validate all input sizes and avoid integer overflow
 - Add fuzz-ish tests for PNG loader
 - Ensure encoder never writes malformed containers on invalid input
+
+### M17 — Coefficient trellis quantization
+
+Try zero and nearby levels for AC coefficients, using the active VP8
+token probabilities and decoder-equivalent reconstruction. Start with
+the lowest-rate photo encodes. Keep the change only if it saves bytes
+at matched SSIM without a meaningful RGB PSNR loss on held-out photos;
+report the encoding-time cost separately.
+
+### M18 — Faster RDO candidate search
+
+Measure candidate pruning and reuse of the first adaptive pass's mode
+decisions. Use cheap ranking to shortlist candidates, then full RDO for
+the finalists. Compare native encode time and rate–distortion at small
+output sizes before changing the default search.
+
+### M19 — Parallel token writing
+
+Precompute the incoming coefficient contexts for each row in raster
+order, then encode disjoint token partitions in parallel. Preserve the
+serial byte stream for every partition count and compare end-to-end
+encoding time, not just token-writing time. Do not change the default
+partition count without a demonstrated benefit.
 
 ---
 

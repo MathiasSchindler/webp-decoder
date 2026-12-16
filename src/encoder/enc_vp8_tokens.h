@@ -166,6 +166,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
                                                  const EncVp8LoopFilterParams* lf,
                                                  EncVp8TokenProbsMode probs_mode,
                                                  const EncVp8Segmentation* segmentation,
+                                                 unsigned token_partitions,
                                                  const int16_t* coeffs,
                                                  size_t coeffs_count,
                                                  uint8_t** out_payload,
@@ -240,6 +241,7 @@ uint32_t enc_vp8_estimate_keyframe_mb_token_bits_q8(int ymode, const int16_t* mb
 uint32_t enc_vp8_estimate_keyframe_ymode_bits_q8(int ymode);
 uint32_t enc_vp8_estimate_keyframe_uv_mode_bits_q8(int uv_mode);
 uint32_t enc_vp8_estimate_keyframe_bmode_bits_q8(int above_bmode, int left_bmode, int bmode);
+uint8_t enc_vp8_keyframe_bmode_from_ymode(uint8_t ymode);
 
 // Dry-run coefficient token bitcount using the actual VP8 bool encoder.
 //

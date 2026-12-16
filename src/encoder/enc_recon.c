@@ -149,6 +149,10 @@ static inline uint32_t rdo_bmode_signal_cost(Vp8BMode mode) {
 	}
 }
 
+static unsigned rdo_neighbor_bmode(const uint8_t* y_modes, const uint8_t* b_modes, size_t mb, unsigned subblock) {
+	return y_modes[mb] == 4 ? b_modes[mb * 16u + subblock] : enc_vp8_keyframe_bmode_from_ymode(y_modes[mb]);
+}
+
 static inline uint32_t rdo_uv_mode_signal_cost(Vp8I16Mode mode) {
 	// UV intra mode (same enum as I16 modes). Also entropy-coded in VP8.
 	switch (mode) {
@@ -1409,7 +1413,6 @@ int enc_vp8_encode_bpred_uv_sad_inloop(const EncYuv420Image* yuv,
 		const uint32_t bits_q8 = enc_vp8_estimate_keyframe_uv_mode_bits_q8(m);
 		if (bits_q8 < uv_mode_min_bits_q8) uv_mode_min_bits_q8 = bits_q8;
 	}
-
 	uint8_t src4[16];
 	uint8_t pred4[16];
 	uint8_t pred_u8[8 * 8];
@@ -1774,6 +1777,16 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 	const uint32_t uv_w = (w + 1u) >> 1;
 	const uint32_t uv_h = (h + 1u) >> 1;
+	uint16_t bmode_bits_q8[10][10][10];
+	if (use_entropy_signal) {
+		for (int a = 0; a < 10; a++) {
+			for (int l = 0; l < 10; l++) {
+				for (int m = 0; m < 10; m++) {
+					bmode_bits_q8[a][l][m] = (uint16_t)enc_vp8_estimate_keyframe_bmode_bits_q8(a, l, m);
+				}
+			}
+		}
+	}
 
 	uint32_t ymode_min_bits_q8 = 0xFFFFFFFFu;
 	for (int m = 0; m <= 4; m++) {
@@ -1979,6 +1992,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 			// --- Candidate A: B_PRED (4x4) with quant-aware RDO ---
 			uint32_t cost_bpred = 0;
+			uint32_t bpred_signal_bits_q8 = 0;
 			uint8_t y_has_sel[4][4];
 			for (int rr = 0; rr < 4; rr++) for (int cc = 0; cc < 4; cc++) y_has_sel[rr][cc] = 0;
 			uint8_t cand_b_modes[16];
@@ -2032,6 +2046,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 					fill4x4_clamped(src4, yuv->y, yuv->y_stride, w, h, sx, sy);
 					const uint32_t blk = sb_r * 4u + sb_c;
+					const uint16_t* mode_bits_q8 = NULL;
+					if (use_entropy_signal) {
+						const unsigned a = sb_r != 0 ? cand_b_modes[blk - 4u] :
+						                   mby != 0 ? rdo_neighbor_bmode(y_modes, b_modes, mb_index - mb_cols, 12u + sb_c) : B_DC_PRED;
+						const unsigned l = sb_c != 0 ? cand_b_modes[blk - 1u] :
+						                   mbx != 0 ? rdo_neighbor_bmode(y_modes, b_modes, mb_index - 1u, sb_r * 4u + 3u) : B_DC_PRED;
+						mode_bits_q8 = bmode_bits_q8[a][l];
+					}
 
 					uint32_t best_cost = 0xFFFFFFFFu;
 					Vp8BMode best_mode = B_DC_PRED;
@@ -2079,7 +2101,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						refine_dc_quant4x4(coeff, qf.y1_dc, qf.y1_ac, src4, pred4, res);
 						uint32_t rate = 0;
 						uint8_t has = 0;
-						rate += rdo_bmode_signal_cost(mode);
+						if (!mode_bits_q8) rate += rdo_bmode_signal_cost(mode);
 						if (use_entropy_rate) {
 							rate += rdo_rate_from_token_bits_q8(
 								enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
@@ -2097,6 +2119,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 						uint32_t sse = sse4x4_src_vs_recon(src4, pred4, res);
 						uint32_t cost = sse + (uint32_t)((uint64_t)lambda_y * (uint64_t)rate);
+						// Keep fractional mode costs in the same eight-bit rate units as coefficients.
+						if (mode_bits_q8) cost += (uint32_t)(((uint64_t)lambda_y * mode_bits_q8[mode]) >> 11);
 						if (!best_inited || cost < best_cost) {
 							best_inited = 1;
 							best_cost = cost;
@@ -2115,6 +2139,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					}
 
 					cand_b_modes[blk] = (uint8_t)best_mode;
+					if (mode_bits_q8) bpred_signal_bits_q8 += mode_bits_q8[best_mode];
 					for (int i = 0; i < 16; i++) cand_y_coeffs[blk][i] = best_coeff[i];
 					y_has_sel[sb_r][sb_c] = best_has;
 					cost_bpred += best_cost;
@@ -2328,12 +2353,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				} else {
 					rate += rdo_ymode_signal_cost(4);
 				}
-				for (uint32_t rr = 0; rr < 4; rr++) {
-					for (uint32_t cc = 0; cc < 4; cc++) {
-						const uint32_t blk = rr * 4u + cc;
-						const int mode = (int)cand_b_modes[blk];
-						rate += rdo_bmode_signal_cost(mode);
-					}
+				if (!use_entropy_signal) {
+					for (unsigned i = 0; i < 16; i++) rate += rdo_bmode_signal_cost((Vp8BMode)cand_b_modes[i]);
 				}
 				int16_t mb_coeffs_bp[16 + (16 * 16) + (4 * 16) + (4 * 16)];
 				memset(mb_coeffs_bp, 0, 16 * sizeof(int16_t));
@@ -2353,6 +2374,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				const uint32_t bits_q8 = enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(/*ymode=*/4, mb_coeffs_bp, coeff_probs_override);
 				rate += rdo_rate_from_token_bits_q8(bits_q8);
 				cost_bpred_cmp = sse_y + (uint32_t)((uint64_t)lambda_y * (uint64_t)rate);
+				cost_bpred_cmp += (uint32_t)(((uint64_t)lambda_y * bpred_signal_bits_q8) >> 11);
 			}
 
 			int choose_i16 = (best_cost_i16 < cost_bpred_cmp);

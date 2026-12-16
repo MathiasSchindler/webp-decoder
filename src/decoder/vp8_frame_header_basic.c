@@ -14,10 +14,6 @@ static int8_t decode_q_delta(BoolDecoder* d) {
 	return (int8_t)v;
 }
 
-static uint32_t load_u24_le(const uint8_t* p) {
-	return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-}
-
 int vp8_parse_frame_header_basic(ByteSpan vp8_payload, Vp8FrameHeaderBasic* out) {
 	if (!out) return -1;
 	*out = (Vp8FrameHeaderBasic){0};
@@ -99,37 +95,14 @@ int vp8_parse_frame_header_basic(ByteSpan vp8_payload, Vp8FrameHeaderBasic* out)
 	out->dq_uv_dc = decode_q_delta(&d);
 	out->dq_uv_ac = decode_q_delta(&d);
 
-	// Partition size table for token partitions is stored in bytes after partition 0.
-	// Layout:
-	//   [uncompressed header 10 bytes]
-	//   [partition 0 data: first_partition_len bytes]
-	//   [if n>1: (n-1)*3 bytes sizes for partitions 1..n-2]
-	//   [token partitions 1..n-1 consecutive]
 	const uint8_t n = out->total_partitions;
 	if (n > 1) {
-		size_t table_off = uncompressed + (size_t)kf.first_partition_len;
-		size_t table_len = (size_t)(n - 1u) * 3u;
-		if (vp8_payload.size < table_off + table_len) {
-			errno = EINVAL;
-			return -1;
-		}
-		uint64_t sum = 0;
+		ByteSpan parts[VP8_MAX_TOKEN_PARTITIONS];
+		if (vp8_split_token_partitions(vp8_payload, kf.first_partition_len, n, parts) != 0) return -1;
+		// Match webpinfo: only the sizes explicitly present in the table are printed.
 		for (uint8_t i = 0; i + 1u < n; i++) {
-			uint32_t sz = load_u24_le(vp8_payload.data + table_off + (size_t)i * 3u);
-			out->part_sizes[1u + i] = sz;
-			sum += sz;
+			out->part_sizes[1u + i] = (uint32_t)parts[i].size;
 		}
-		size_t token_data_off = table_off + table_len;
-		if (vp8_payload.size < token_data_off) {
-			errno = EINVAL;
-			return -1;
-		}
-		size_t token_data_len = vp8_payload.size - token_data_off;
-		if (sum > token_data_len) {
-			errno = EINVAL;
-			return -1;
-		}
-		out->part_sizes[n - 1u] = (uint32_t)(token_data_len - (size_t)sum);
 	}
 
 	return 0;

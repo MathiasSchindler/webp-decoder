@@ -107,6 +107,7 @@ def check_commons(cases, decoder, encoder, dwebp):
         png, _, width, height = cases[0]
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
+        check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
     print(f"Commons oracle checks passed: {decode_checks} decoder fixtures, {encode_checks} encoder round trips")
 
 
@@ -162,6 +163,52 @@ def check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch):
     compare_oracle(auto, width, height, decoder, dwebp, scratch / "auto.ppm", scratch / "auto-oracle.ppm",
                    source=png)
     print(f"Automatic loopfilter check passed ({png.name})")
+
+
+def check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch):
+    baseline = None
+    flags = ("--segmentation", "--mb-skip", "--bpred-rdo-signal", "entropy")
+    for count in (1, 2, 4, 8):
+        encoded = scratch / f"partitions-{count}.webp"
+        run(encoder, "--partitions", str(count), *flags, png, encoded)
+        info, _ = run(decoder, "-info", encoded)
+        field = re.search(rb"(?m)^  Total partitions:[ \t]+([0-9]+)$", info)
+        require(field and int(field[1]) == count, f"{png}: incorrect token partition count")
+        actual = scratch / "partition-decoder.ppm"
+        compare_oracle(encoded, width, height, decoder, dwebp, actual, scratch / "partition-oracle.ppm",
+                       source=png)
+        pixels = actual.read_bytes()
+        if baseline is None:
+            baseline = pixels
+        require(pixels == baseline, f"{png}: {count} partitions changed decoded pixels")
+        streamed, _ = run(decoder, "-ppm-stream", encoded)
+        require(streamed == pixels, f"{png}: {count} partitions changed streaming pixels")
+
+    repeat = scratch / "partitions-repeat.webp"
+    run(encoder, "--partitions", "8", *flags, png, repeat)
+    original = encoded.read_bytes()
+    require(original == repeat.read_bytes(), f"{png}: multi-partition encoding is not deterministic")
+
+    bad = bytearray(original)
+    require(bad[12:16] == b"VP8 ", f"{png}: expected a simple VP8 container")
+    table = 30 + (int.from_bytes(bad[20:23], "little") >> 5)
+    bad[table:table + 3] = b"\xff\xff\xff"
+    invalid = scratch / "invalid-partition-size.webp"
+    invalid.write_bytes(bad)
+    invalid_output = scratch / "invalid.ppm"
+    _, diagnostic = run(decoder, "-ppm", invalid, invalid_output, status=1)
+    require(b"VP8 decode/reconstruction/loopfilter failed" in diagnostic and not invalid_output.exists(),
+            "oversized partition produced unexpected decoder output")
+
+    short_payload = original[20:table + 20]
+    body = b"WEBPVP8 " + len(short_payload).to_bytes(4, "little") + short_payload
+    if len(short_payload) & 1:
+        body += b"\x00"
+    invalid.write_bytes(b"RIFF" + len(body).to_bytes(4, "little") + body)
+    _, diagnostic = run(decoder, "-ppm", invalid, invalid_output, status=1)
+    require(b"VP8 decode/reconstruction/loopfilter failed" in diagnostic and not invalid_output.exists(),
+            "truncated partition table produced unexpected decoder output")
+    print(f"Token partition check passed ({png.name}): 1/2/4/8 layouts, oracle and streaming parity")
 
 
 def check_loopfilter(decoder, webp, enabled):

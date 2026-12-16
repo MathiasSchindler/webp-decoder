@@ -85,32 +85,13 @@ adaptively, and adding segment-level filter adjustments, are still open.
 
 ---
 
-## F3 — Multiple token partitions (maps to planenc M12)
+## F3 — Multiple token partitions
 
-Problem
-
-- Today: token partitions = 1.
-- Multiple partitions are important for spec coverage and are a prerequisite for some encoder tuning.
-
-Goal
-
-- Support `num_token_partitions` > 0 (2/4/8 partitions) and correct partition size headers.
-
-Implementation steps
-
-1. Define an API in token writer to “open partition”, append tokens, close partition.
-2. Assign each macroblock row to `row % partition_count` as required by VP8.
-3. Emit token-partition sizes after the first compressed partition and ensure
-   each boolean encoder flushes correctly.
-
-Testing
-
-- Add `scripts/enc_m12_partitions_manifest.sh`:
-  - encode a small corpus with `--partitions 1/2/4/8`
-  - verify with `webpinfo -bitstream_info` that `Total partitions` matches
-  - hash the output WebPs
-- Add a decode roundtrip gate with `dwebp`; include our decoder once it
-  supports more than one token partition.
+The encoder and decoder support 1, 2, 4, and 8 token partitions. The
+encoder defaults to one. The Commons tests compare all four layouts
+against `dwebp` and the streaming decoder and check that malformed sizes
+are rejected. Independent partition writing is a building block for
+parallel encoding, not an automatic speedup; see [M19](planenc.md#m19--parallel-token-writing).
 
 ---
 

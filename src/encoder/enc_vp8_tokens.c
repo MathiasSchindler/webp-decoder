@@ -2,6 +2,7 @@
 
 #include "enc_bool.h"
 #include "enc_pad.h"
+#include "../vp8/vp8_partitions.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -58,7 +59,7 @@ static const uint8_t kf_bmode_prob[num_intra_bmodes][num_intra_bmodes][num_intra
 #include "../decoder/vp8_tokens_tables_kf_bmode_prob.inc"
 ;
 
-static intra_bmode mbmode_to_bmode(intra_mbmode m) {
+uint8_t enc_vp8_keyframe_bmode_from_ymode(uint8_t m) {
 	switch (m) {
 		case VP8_I16_DC_PRED: return B_DC_PRED;
 		case VP8_I16_V_PRED: return B_VE_PRED;
@@ -142,6 +143,12 @@ static void write_u16le(uint8_t* dst, uint16_t v) {
 	dst[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
+static void write_u24le(uint8_t* dst, uint32_t v) {
+	dst[0] = (uint8_t)v;
+	dst[1] = (uint8_t)(v >> 8);
+	dst[2] = (uint8_t)(v >> 16);
+}
+
 static void write_vp8_frame_tag(uint8_t dst3[3], uint32_t first_partition_len) {
 	uint32_t tag = 0;
 	uint32_t frame_type = 0;
@@ -153,9 +160,7 @@ static void write_vp8_frame_tag(uint8_t dst3[3], uint32_t first_partition_len) {
 	tag |= (show_frame & 1u) << 4;
 	tag |= (part & 0x7FFFFu) << 5;
 
-	dst3[0] = (uint8_t)(tag & 0xFFu);
-	dst3[1] = (uint8_t)((tag >> 8) & 0xFFu);
-	dst3[2] = (uint8_t)((tag >> 16) & 0xFFu);
+	write_u24le(dst3, tag);
 }
 
 static void write_keyframe_start_code_and_dims(uint8_t dst7[7], uint16_t width, uint16_t height) {
@@ -823,6 +828,7 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 							  const uint8_t* b_modes,
 							  const EncVp8LoopFilterParams* lf,
 							  const EncVp8Segmentation* segmentation,
+							  unsigned token_partitions,
 							  const uint8_t coeff_probs_override[4][8][3][num_dct_tokens - 1]) {
 	// Match decoder parse order in src/decoder/vp8_tokens.c.
 	enc_bool_put(e, 128, 0);        // color_space
@@ -843,7 +849,9 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 		enc_bool_put(e, 128, 0); // update = 0
 	}
 
-	enc_bool_put_literal(e, 0, 2);  // log2_partitions = 0 => 1 token partition
+	unsigned log2_partitions = 0;
+	while ((1u << log2_partitions) < token_partitions) log2_partitions++;
+	enc_bool_put_literal(e, log2_partitions, 2);
 
 	enc_bool_put_literal(e, (uint32_t)(q_index & 127u), 7);  // q_index
 	enc_write_q_delta(e, y1_dc_delta_q);
@@ -927,7 +935,7 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 				for (int cc = 0; cc < 4; cc++) above_bmodes[mb_c * 4u + (uint32_t)cc] = local[3][cc];
 				for (int rr = 0; rr < 4; rr++) left_bmodes[rr] = local[rr][3];
 			} else {
-				intra_bmode derived = mbmode_to_bmode((intra_mbmode)ymode);
+				const intra_bmode derived = (intra_bmode)enc_vp8_keyframe_bmode_from_ymode((uint8_t)ymode);
 				for (int cc = 0; cc < 4; cc++) above_bmodes[mb_c * 4u + (uint32_t)cc] = derived;
 				for (int rr = 0; rr < 4; rr++) left_bmodes[rr] = derived;
 			}
@@ -939,7 +947,8 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 	free(above_bmodes);
 }
 
-static void enc_tokens_for_grid(EncBoolEncoder* e,
+static int enc_tokens_for_grid(EncBoolEncoder* writers,
+							unsigned token_partitions,
 							uint32_t mb_cols,
 							uint32_t mb_rows,
 							const uint8_t* y_modes,
@@ -961,13 +970,15 @@ static void enc_tokens_for_grid(EncBoolEncoder* e,
 		free(above_u);
 		free(above_v);
 		free(above_y2);
-		e->error = 1;
-		return;
+		errno = ENOMEM;
+		return -1;
 	}
 
 	const size_t coeffs_per_mb = 16 + (16 * 16) + (4 * 16) + (4 * 16);
 
 	for (uint32_t mb_r = 0; mb_r < mb_rows; mb_r++) {
+		// The arithmetic coders are separate; above contexts remain in raster order.
+		EncBoolEncoder* e = &writers[vp8_token_partition_for_row(mb_r, token_partitions)];
 		left_y[0] = left_y[1] = left_y[2] = left_y[3] = 0;
 		left_u[0] = left_u[1] = 0;
 		left_v[0] = left_v[1] = 0;
@@ -1062,6 +1073,7 @@ static void enc_tokens_for_grid(EncBoolEncoder* e,
 	free(above_u);
 	free(above_v);
 	free(above_y2);
+	return 0;
 }
 
 void enc_vp8_compute_adaptive_coeff_probs(uint8_t out_probs[4][8][3][num_dct_tokens - 1],
@@ -1578,7 +1590,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex(uint32_t width,
 	                                                  y1_dc_delta_q, y2_dc_delta_q, y2_ac_delta_q,
 	                                                  uv_dc_delta_q, uv_ac_delta_q, enable_mb_skip,
 	                                                  y_modes, uv_modes, b_modes, lf,
-	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, coeffs,
+	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, 1, coeffs,
 	                                                  coeffs_count, out_payload, out_size);
 }
 
@@ -1597,6 +1609,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 										  const EncVp8LoopFilterParams* lf,
 										  EncVp8TokenProbsMode probs_mode,
 										  const EncVp8Segmentation* segmentation,
+										  unsigned token_partitions,
 										  const int16_t* coeffs,
 										  size_t coeffs_count,
 										  uint8_t** out_payload,
@@ -1607,7 +1620,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	}
 	*out_payload = NULL;
 	*out_size = 0;
-	if (!coeffs) {
+	if (!coeffs || !vp8_token_partition_count_valid(token_partitions)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1686,6 +1699,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	                   b_modes,
 	                   lf,
 	                   segmentation,
+	                   token_partitions,
 	                   prob_override);
 	enc_bool_finish(&p0);
 	if (enc_bool_error(&p0)) {
@@ -1702,46 +1716,50 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 		return -1;
 	}
 
-	EncBoolEncoder tok;
-	enc_bool_init(&tok);
-	enc_tokens_for_grid(&tok,
-	                    mb_cols,
-	                    mb_rows,
-	                    y_modes,
-	                    coeffs,
-	                    prob_override,
-	                    mb_skip_coeff);
-	enc_bool_finish(&tok);
-	if (enc_bool_error(&tok)) {
-		enc_bool_free(&tok);
-		enc_bool_free(&p0);
-		free(mb_skip_coeff);
-		errno = EINVAL;
-		return -1;
-	}
-	const size_t tok_size = enc_bool_size(&tok);
-
+	EncBoolEncoder tok[VP8_MAX_TOKEN_PARTITIONS];
+	for (unsigned i = 0; i < token_partitions; i++) enc_bool_init(&tok[i]);
+	int rc = -1;
+	if (enc_tokens_for_grid(tok, token_partitions, mb_cols, mb_rows, y_modes, coeffs,
+	                        prob_override, mb_skip_coeff) != 0) goto free_tokens;
 	const size_t uncompressed = 10;
-	size_t total = uncompressed + p0_size + tok_size;
+	const size_t sizes_off = uncompressed + p0_size;
+	size_t total = sizes_off + 3u * (token_partitions - 1u);
+	for (unsigned i = 0; i < token_partitions; i++) {
+		enc_bool_finish(&tok[i]);
+		if (enc_bool_error(&tok[i])) {
+			errno = EINVAL;
+			goto free_tokens;
+		}
+		const size_t size = enc_bool_size(&tok[i]);
+		if ((i + 1u < token_partitions && size > 0xFFFFFFu) || size > SIZE_MAX - total) {
+			errno = EOVERFLOW;
+			goto free_tokens;
+		}
+		total += size;
+	}
 	uint8_t* buf = (uint8_t*)malloc(total);
 	if (!buf) {
-		enc_bool_free(&tok);
-		enc_bool_free(&p0);
-		free(mb_skip_coeff);
 		errno = ENOMEM;
-		return -1;
+		goto free_tokens;
 	}
 
 	write_vp8_frame_tag(&buf[0], (uint32_t)p0_size);
 	write_keyframe_start_code_and_dims(&buf[3], (uint16_t)width, (uint16_t)height);
 	memcpy(&buf[uncompressed], enc_bool_data(&p0), p0_size);
-	memcpy(&buf[uncompressed + p0_size], enc_bool_data(&tok), tok_size);
-
-	enc_bool_free(&tok);
-	enc_bool_free(&p0);
-	free(mb_skip_coeff);
-
+	size_t off = sizes_off + 3u * (token_partitions - 1u);
+	for (unsigned i = 0; i < token_partitions; i++) {
+		const size_t size = enc_bool_size(&tok[i]);
+		if (i + 1u < token_partitions) write_u24le(buf + sizes_off + 3u * i, (uint32_t)size);
+		memcpy(buf + off, enc_bool_data(&tok[i]), size);
+		off += size;
+	}
 	*out_payload = buf;
 	*out_size = total;
-	return 0;
+	rc = 0;
+
+free_tokens:
+	for (unsigned i = 0; i < token_partitions; i++) enc_bool_free(&tok[i]);
+	enc_bool_free(&p0);
+	free(mb_skip_coeff);
+	return rc;
 }

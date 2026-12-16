@@ -68,10 +68,10 @@ a second process for faster output when another CPU core is available:
 
 Both write to standard output. If decoding fails, discard the partial output.
 
-The decoder supports simple lossy WebP files with one VP8 key frame and one
-coefficient partition. It does not support lossless WebP, transparency,
-animation, or the extended WebP container (including files with metadata
-chunks).
+The decoder supports simple lossy WebP files with one VP8 key frame and
+1, 2, 4, or 8 coefficient partitions. It does not support lossless WebP,
+transparency, animation, or the extended WebP container (including files
+with metadata chunks).
 
 ## Encode PNG
 
@@ -89,6 +89,9 @@ Use `--loopfilter` for fixed quantizer-based levels or `--no-loopfilter`
 to disable it. Other modes keep filtering off unless `--loopfilter` is set.
 Use `--segmentation` with `bpred-rdo` to try variance-based macroblock
 quantization. It is off by default.
+Use `--partitions 2`, `--partitions 4`, or `--partitions 8` to split tokens
+by macroblock row. The default is one partition, and encoding is serial
+at every setting.
 
 ## Further reading
 

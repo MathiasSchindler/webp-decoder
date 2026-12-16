@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "../common/os.h"
+#include "../vp8/vp8_partitions.h"
 
 typedef struct {
 	int is_key_frame;            // 1 if key frame, 0 otherwise
@@ -21,3 +22,7 @@ typedef struct {
 // Input is the payload bytes of the WebP 'VP8 ' chunk.
 // Returns 0 on success.
 int vp8_parse_keyframe_header(ByteSpan vp8_payload, Vp8KeyFrameHeader* out);
+
+// Reads the explicit 24-bit sizes followed by the implied final partition.
+int vp8_split_token_partitions(ByteSpan payload, uint32_t first_partition_len, unsigned count,
+                               ByteSpan parts[VP8_MAX_TOKEN_PARTITIONS]);

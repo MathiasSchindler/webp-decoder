@@ -125,6 +125,50 @@ for byte and total encode time was within 0.3%.
   but neither made the measured encodes faster. The production writer
   and integer forward transforms are unchanged.
 
+## December 2026: context-aware 4×4 mode costs (M9)
+
+With `--bpred-rdo-signal entropy`, the encoder now scores each 4×4 mode
+from the VP8 keyframe probability table using the actual above and left
+prediction modes. It applies the same costs during subblock search and
+when comparing the finished 4×4 and 16×16 candidates.
+
+On the six 320/896-pixel Commons inputs (`-q 30, 55, 75, 90`), the new
+estimator used **5.8% fewer bytes at matched SSIM** than the old entropy
+option and gained **0.17 dB RGB PSNR** at matched file size. Against the
+production proxy default, it used **4.6% fewer bytes** and gained
+**0.14 dB**, with paired encode times essentially unchanged. Both
+quality measures improved on all six inputs.
+
+At 1920 pixels (`-q 30, 55, 80`), it saved **1.4%** at matched SSIM and
+gained **0.075 dB** on average against proxy. The Baya Weaver image
+regressed by 5.4% in matched-SSIM bytes and 0.11 dB, so proxy remains the
+default. These comparisons used the same `dwebp` 1.6.0 decoder and the
+overlapping parts of the rate–distortion curves, without extrapolation.
+
+## December 2026: VP8 token partitions (M12)
+
+`--partitions 1|2|4|8` selects the number of VP8 token streams. Macroblock
+row `r` goes to stream `r % count`, while coefficient probability contexts
+still follow raster order across rows. The default is one partition, and
+the writer currently runs serially at every setting.
+
+On Windows ARM64, we encoded the nine prepared Commons images at `-q 75`,
+rotating the order of the four partition counts between images. The total
+sizes include the size table and partition flush bytes. Decode times are
+the sum of per-image medians over three PPM runs.
+
+| Partitions | Total bytes | Encode time | Decode time |
+|---:|---:|---:|---:|
+| 1 | 686,752 | 35.66 s | 0.211 s |
+| 2 | 686,792 | 35.08 s | 0.204 s |
+| 4 | 686,872 | 34.06 s | 0.217 s |
+| 8 | 687,042 | 34.92 s | 0.204 s |
+
+All 36 decoded images matched `dwebp`, and pixels were identical across
+partition counts. The reported partition sizes matched `webpinfo`. Eight
+partitions added 290 bytes across the corpus (0.04%); the timings do not
+establish a serial speedup.
+
 ## Historical baseline and tuning
 
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):

@@ -701,25 +701,19 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 					  Vp8MacroblockCoeffVisitor visitor, void* visitor_user,
 					  Vp8MacroblockVisitor mb_visitor, void* mb_visitor_user,
 					  const uint8_t* bpred_modes) {
-	if (total_partitions != 1) {
-		errno = ENOTSUP;
-		return -1;
+	ByteSpan parts[VP8_MAX_TOKEN_PARTITIONS];
+	if (vp8_split_token_partitions(vp8_payload, kf->first_partition_len, total_partitions, parts) != 0) return -1;
+	BoolDecoder readers[VP8_MAX_TOKEN_PARTITIONS];
+	BoolDecoderFastState fast_readers[VP8_MAX_TOKEN_PARTITIONS];
+	for (unsigned i = 0; i < total_partitions; i++) {
+		if (parts[i].size > UINT32_MAX - out->token_part_size_bytes) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+		out->token_part_size_bytes += (uint32_t)parts[i].size;
+		if (bool_decoder_init(&readers[i], parts[i]) != 0) return -1;
+		if (!collect_stats) fast_readers[i] = bool_decoder_fast_state_load(&readers[i]);
 	}
-
-	const size_t uncompressed = 10;
-	size_t token_off = uncompressed + (size_t)kf->first_partition_len;
-	// No size table when total_partitions==1.
-	if (vp8_payload.size < token_off) {
-		errno = EINVAL;
-		return -1;
-	}
-	ByteSpan token_part = {
-		.data = vp8_payload.data + token_off,
-		.size = vp8_payload.size - token_off,
-	};
-	out->token_part_size_bytes = (uint32_t)token_part.size;
-	BoolDecoder d;
-	if (bool_decoder_init(&d, token_part) != 0) return -1;
 
 	// Initialize coefficient probabilities (defaults, then apply updates during header parse).
 	// For now (single-frame stills), we decode using probabilities that were already updated
@@ -743,9 +737,10 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 	uint8_t left_v[2] = {0, 0};
 	uint8_t left_y2_flag = 0;
 
-	BoolDecoderFastState token_bd = bool_decoder_fast_state_load(&d);
-
 	for (uint32_t mb_r = 0; mb_r < mb_rows; mb_r++) {
+		const unsigned partition = vp8_token_partition_for_row(mb_r, total_partitions);
+		BoolDecoder* d = &readers[partition];
+		BoolDecoderFastState* token_bd = &fast_readers[partition];
 		left_y[0] = left_y[1] = left_y[2] = left_y[3] = 0;
 		left_u[0] = left_u[1] = 0;
 		left_v[0] = left_v[1] = 0;
@@ -777,14 +772,14 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 					if (coeff_out == block) memset(block, 0, sizeof(block));
 					if (collect_stats) {
 						uint64_t t0 = prof_now_ns(profile);
-						has = decode_block_profiled(&d, g_coeff_probs[1], 0, left_has, above_has, coeff_out, out,
+						has = decode_block_profiled(d, g_coeff_probs[1], 0, left_has, above_has, coeff_out, out,
 						                           profile, mb_index, /*plane=*/1, /*block_index=*/0);
 						if (profile) {
 							profile->token_plane_ns[1] += os_monotonic_raw_ns() - t0;
 							profile->token_block_class[1][entropy_coeffs_classify(coeff_out)]++;
 						}
 					} else {
-						has = decode_block_fast_state(&token_bd, g_coeff_probs[1], 0, left_has, above_has, coeff_out);
+						has = decode_block_fast_state(token_bd, g_coeff_probs[1], 0, left_has, above_has, coeff_out);
 					}
 					store_coeff_block(io_hash, dst, coeff_out, has);
 				} else {
@@ -820,7 +815,7 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 						if (coeff_out == block) memset(block, 0, sizeof(block));
 						if (collect_stats) {
 							uint64_t t0 = prof_now_ns(profile);
-							has = decode_block_profiled(&d, g_coeff_probs[y_plane], first_coeff, left_has, above_has,
+							has = decode_block_profiled(d, g_coeff_probs[y_plane], first_coeff, left_has, above_has,
 							                           coeff_out, out, profile, mb_index, /*plane=*/0,
 							                           /*block_index=*/(uint32_t)(rr * 4 + cc));
 							if (profile) {
@@ -828,7 +823,7 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 								profile->token_block_class[0][entropy_coeffs_classify(coeff_out)]++;
 							}
 						} else {
-							has = decode_block_fast_state(&token_bd, g_coeff_probs[y_plane], first_coeff, left_has, above_has, coeff_out);
+							has = decode_block_fast_state(token_bd, g_coeff_probs[y_plane], first_coeff, left_has, above_has, coeff_out);
 						}
 						store_coeff_block(io_hash, dst, coeff_out, has);
 					} else {
@@ -865,7 +860,7 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 						if (coeff_out == block) memset(block, 0, sizeof(block));
 						if (collect_stats) {
 							uint64_t t0 = prof_now_ns(profile);
-							has = decode_block_profiled(&d, g_coeff_probs[2], 0, left_has, above_has, coeff_out, out,
+							has = decode_block_profiled(d, g_coeff_probs[2], 0, left_has, above_has, coeff_out, out,
 							                           profile, mb_index, /*plane=*/2,
 							                           /*block_index=*/(uint32_t)(rr * 2 + cc));
 							if (profile) {
@@ -873,7 +868,7 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 								profile->token_block_class[2][entropy_coeffs_classify(coeff_out)]++;
 							}
 						} else {
-							has = decode_block_fast_state(&token_bd, g_coeff_probs[2], 0, left_has, above_has, coeff_out);
+							has = decode_block_fast_state(token_bd, g_coeff_probs[2], 0, left_has, above_has, coeff_out);
 						}
 						store_coeff_block(io_hash, dst, coeff_out, has);
 					} else {
@@ -908,7 +903,7 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 						if (coeff_out == block) memset(block, 0, sizeof(block));
 						if (collect_stats) {
 							uint64_t t0 = prof_now_ns(profile);
-							has = decode_block_profiled(&d, g_coeff_probs[2], 0, left_has, above_has, coeff_out, out,
+							has = decode_block_profiled(d, g_coeff_probs[2], 0, left_has, above_has, coeff_out, out,
 							                           profile, mb_index, /*plane=*/3,
 							                           /*block_index=*/(uint32_t)(rr * 2 + cc));
 							if (profile) {
@@ -916,7 +911,7 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 								profile->token_block_class[3][entropy_coeffs_classify(coeff_out)]++;
 							}
 						} else {
-							has = decode_block_fast_state(&token_bd, g_coeff_probs[2], 0, left_has, above_has, coeff_out);
+							has = decode_block_fast_state(token_bd, g_coeff_probs[2], 0, left_has, above_has, coeff_out);
 						}
 						store_coeff_block(io_hash, dst, coeff_out, has);
 					} else {
@@ -960,15 +955,20 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 		}
 	}
 
-	if (!collect_stats) bool_decoder_fast_state_store(&d, &token_bd);
-	out->token_part_bytes_used = (uint32_t)bool_decoder_bytes_used(&d);
-	if (out->token_part_bytes_used > out->token_part_size_bytes) {
-		free(above_y);
-		errno = EINVAL;
-		return -1;
+	uint64_t overread_bytes = 0;
+	for (unsigned i = 0; i < total_partitions; i++) {
+		if (!collect_stats) bool_decoder_fast_state_store(&readers[i], &fast_readers[i]);
+		const size_t used = bool_decoder_bytes_used(&readers[i]);
+		if (used > parts[i].size) {
+			free(above_y);
+			errno = EINVAL;
+			return -1;
+		}
+		out->token_part_bytes_used += (uint32_t)used;
+		out->token_overread |= (uint8_t)(bool_decoder_overread(&readers[i]) != 0);
+		overread_bytes += bool_decoder_overread_bytes(&readers[i]);
 	}
-	out->token_overread = (uint8_t)(bool_decoder_overread(&d) != 0);
-	out->token_overread_bytes = bool_decoder_overread_bytes(&d);
+	out->token_overread_bytes = overread_bytes > UINT32_MAX ? UINT32_MAX : (uint32_t)overread_bytes;
 
 	free(above_y);
 
@@ -1215,7 +1215,6 @@ static int vp8_decode_decoded_frame_internal(ByteSpan vp8_payload,
 		prob_skip_false = (uint8_t)bool_decode_literal(&d, 8);
 	}
 
-	// Token partition size table is ignored for now; our test corpus has Total partitions: 1.
 	prof_add_ns(profile ? &profile->part0_header_ns : NULL, part0_header_start);
 
 	// Macroblock prediction records (partition 0 remainder)
