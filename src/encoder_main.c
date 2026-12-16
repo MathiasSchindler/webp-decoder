@@ -18,9 +18,9 @@ typedef enum {
 } EncMode;
 
 static void usage(const char* argv0) {
-	fmt_write_str(2, "Usage: ");
-	fmt_write_str(2, argv0);
-	fmt_write_str(2, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
+	fmt_write_str(OS_STDERR, "Usage: ");
+	fmt_write_str(OS_STDERR, argv0);
+	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
 	                 "\n"
 	                 "Standalone VP8 keyframe (lossy) encoder producing a simple WebP container.\n"
 	                 "\n"
@@ -44,18 +44,19 @@ static void usage(const char* argv0) {
 }
 
 static void write_path_error(const char* path, const char* msg) {
-	fmt_write_str(2, path);
-	fmt_write_str(2, ": ");
-	fmt_write_str(2, msg);
-	fmt_write_str(2, " (errno=");
-	fmt_write_i32(2, errno);
-	fmt_write_str(2, ")\n");
+	fmt_write_str(OS_STDERR, path);
+	fmt_write_str(OS_STDERR, ": ");
+	fmt_write_str(OS_STDERR, msg);
+	fmt_write_str(OS_STDERR, " (errno=");
+	fmt_write_i32(OS_STDERR, errno);
+	fmt_write_str(OS_STDERR, ")\n");
 }
 
 static int parse_int(const char* s, int* out) {
 	char* end = NULL;
+	errno = 0;
 	long v = strtol(s, &end, 10);
-	if (!s[0] || (end && *end)) return -1;
+	if (errno == ERANGE || end == s || (end && *end)) return -1;
 	if (v < -2147483647L || v > 2147483647L) return -1;
 	*out = (int)v;
 	return 0;
@@ -271,10 +272,10 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	if (!(img.channels == 3 || img.channels == 4)) {
-		fmt_write_str(2, in_path);
-		fmt_write_str(2, ": unsupported channels=");
-		fmt_write_u32(2, img.channels);
-		fmt_write_nl(2);
+		fmt_write_str(OS_STDERR, in_path);
+		fmt_write_str(OS_STDERR, ": unsupported channels=");
+		fmt_write_u32(OS_STDERR, img.channels);
+		fmt_write_nl(OS_STDERR);
 		enc_png_free(&img);
 		return 1;
 	}

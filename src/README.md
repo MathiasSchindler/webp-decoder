@@ -2,7 +2,7 @@
 
 This folder contains the decoder and encoder implementations, now organized by runtime component rather than by development milestone.
 
-- `common/`: shared low-level utilities (file I/O, bounded reads, formatting)
+- `common/`: platform-neutral I/O interface and formatting
 - `vp8/`: VP8 primitives, including operations shared by both directions
 	- quant lookup/factor derivation
 	- inverse WHT/DCT transforms
@@ -30,7 +30,13 @@ This folder contains the decoder and encoder implementations, now organized by r
 
 - `main.c`: `build/decoder` CLI
 - `encoder_main.c`: `build/encoder` CLI
-- `nolibc/`: minimal syscall-only runtime glue used by the nolibc build
+- `arch/`: codec kernel selection, x86 SIMD, and CPU-specific ABI helpers
+- `platform/`: file I/O, clocks, process startup, and nolibc runtime support.
+  Linux x86-64 uses system calls; Windows ARM64 uses Win32 system APIs.
 - `quality/`: PSNR and SSIM helpers used by development tools, not the codec binaries
+
+Both build entry points use [sources.txt](sources.txt) for the portable
+translation units. Keep OS headers, system calls, and CPU intrinsics out of
+the codec and CLI sources; add implementations under `platform/` or `arch/`.
 
 See [decoder performance](../performance.md) for build variants and profiling.

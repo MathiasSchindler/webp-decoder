@@ -1,76 +1,14 @@
 #include "enc_png.h"
+#include "../common/os.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 // --- tiny helpers ---
 
 static uint32_t be32(const uint8_t* p) {
 	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-}
-
-static int read_entire_file(const char* path, uint8_t** out_buf, size_t* out_size) {
-	*out_buf = NULL;
-	*out_size = 0;
-
-	int fd = open(path, O_RDONLY);
-	if (fd < 0) return -1;
-
-	off_t end = lseek(fd, 0, SEEK_END);
-	if (end < 0) {
-		(void)close(fd);
-		return -1;
-	}
-	if (lseek(fd, 0, SEEK_SET) < 0) {
-		(void)close(fd);
-		return -1;
-	}
-
-	if (end == 0) {
-		(void)close(fd);
-		errno = EINVAL;
-		return -1;
-	}
-	if ((uint64_t)end > (uint64_t)SIZE_MAX) {
-		(void)close(fd);
-		errno = EOVERFLOW;
-		return -1;
-	}
-
-	uint8_t* buf = (uint8_t*)malloc((size_t)end);
-	if (!buf) {
-		(void)close(fd);
-		errno = ENOMEM;
-		return -1;
-	}
-
-	size_t want = (size_t)end;
-	size_t got = 0;
-	while (got < want) {
-		ssize_t n = read(fd, buf + got, want - got);
-		if (n < 0) {
-			int saved = errno;
-			(void)close(fd);
-			free(buf);
-			errno = saved;
-			return -1;
-		}
-		if (n == 0) break;
-		got += (size_t)n;
-	}
-	(void)close(fd);
-	if (got != want) {
-		free(buf);
-		errno = EIO;
-		return -1;
-	}
-
-	*out_buf = buf;
-	*out_size = got;
-	return 0;
 }
 
 // --- adler32 (zlib) ---
@@ -428,13 +366,14 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 	if (!out_img) return -1;
 	memset(out_img, 0, sizeof(*out_img));
 
-	uint8_t* file = NULL;
-	size_t file_size = 0;
-	if (read_entire_file(path, &file, &file_size) != 0) return -1;
+	ByteSpan input;
+	if (os_map_file_readonly(path, &input) != 0) return -1;
+	const uint8_t* file = input.data;
+	const size_t file_size = input.size;
 
 	static const uint8_t SIG[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 	if (file_size < 8 || memcmp(file, SIG, 8) != 0) {
-		free(file);
+		os_unmap_file(input);
 		errno = EINVAL;
 		return -1;
 	}
@@ -453,7 +392,7 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 		off += 8;
 		if (off + len + 4 > file_size) {
 			free(idat);
-			free(file);
+			os_unmap_file(input);
 			errno = EINVAL;
 			return -1;
 		}
@@ -465,7 +404,7 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 		if (typ == 0x49484452u) { // IHDR
 			if (len != 13 || saw_ihdr) {
 				free(idat);
-				free(file);
+				os_unmap_file(input);
 				errno = EINVAL;
 				return -1;
 			}
@@ -481,7 +420,7 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 		}
 		if (!saw_ihdr) {
 			free(idat);
-			free(file);
+			os_unmap_file(input);
 			errno = EINVAL;
 			return -1;
 		}
@@ -490,7 +429,7 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 			uint8_t* grown = (uint8_t*)realloc(idat, idat_size + len);
 			if (!grown) {
 				free(idat);
-				free(file);
+				os_unmap_file(input);
 				errno = ENOMEM;
 				return -1;
 			}
@@ -506,7 +445,7 @@ int enc_png_read_file(const char* path, EncPngImage* out_img) {
 		// ignore other chunks for now
 	}
 
-	free(file);
+	os_unmap_file(input);
 
 	if (!saw_ihdr || !saw_iend || idat_size == 0) {
 		free(idat);

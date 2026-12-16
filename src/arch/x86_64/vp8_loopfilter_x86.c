@@ -1,6 +1,6 @@
 #include "vp8_loopfilter_x86.h"
 
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
+#if defined(ARCH_VP8_LOOPFILTER)
 #include <emmintrin.h>
 #include <stddef.h>
 
@@ -459,11 +459,11 @@ static void filter_mb_h_edge_width_sse2(uint8_t* src_q0,
 	store_u8_width_sse2(q2_ptr, select_u8_sse2(threshold, select_u8_sse2(hev, q2, mb_q2), q2), width);
 }
 
-void vp8_filter_mb_h_edge_sse2(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold) {
+void arch_vp8_filter_mb_h_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold) {
 	filter_mb_h_edge_width_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold, 16);
 }
 
-void vp8_filter_mb_h_edge8_sse2(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold) {
+void arch_vp8_filter_mb_h_edge8(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold) {
 	filter_mb_h_edge_width_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold, 8);
 }
 
@@ -540,7 +540,7 @@ static void filter_subblock_h_edge_width_sse2(uint8_t* src_q0,
 	store_u8_width_sse2(q1_ptr, select_u8_sse2(threshold, select_u8_sse2(hev, q1, no_q1), q1), width);
 }
 
-void vp8_filter_subblock_h_edge_sse2(uint8_t* src_q0,
+void arch_vp8_filter_subblock_h_edge(uint8_t* src_q0,
                                      int stride,
                                      int edge_limit,
                                      int interior_limit,
@@ -548,7 +548,7 @@ void vp8_filter_subblock_h_edge_sse2(uint8_t* src_q0,
 	filter_subblock_h_edge_width_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold, 16);
 }
 
-void vp8_filter_subblock_h_edge8_sse2(uint8_t* src_q0,
+void arch_vp8_filter_subblock_h_edge8(uint8_t* src_q0,
                                       int stride,
                                       int edge_limit,
                                       int interior_limit,
@@ -588,7 +588,7 @@ static void filter_subblock_v_edge_16rows_sse2(uint8_t* src_q0,
 	if (filter_subblock_cols_sse2(cols, edge_limit, interior_limit, hev_threshold, 16)) store_vertical_edge16_sse2(src_q0, stride, cols);
 }
 
-void vp8_filter_subblock_v_luma_sse2(uint8_t* src, int stride, int edge_limit, int interior_limit, int hev_threshold) {
+void arch_vp8_filter_subblock_v_luma(uint8_t* src, int stride, int edge_limit, int interior_limit, int hev_threshold) {
 	__m128i cols[16];
 	load_vertical_edge16_sse2(src + 4, stride, cols);
 	load_vertical_edge16_sse2(src + 12, stride, cols + 8);
@@ -606,7 +606,7 @@ static void filter_v_edge_simple_16rows_sse2(uint8_t* src_q0, int stride, int fi
 	if (filter_simple_cols_sse2(cols, filter_limit)) store_vertical_edge16_sse2(src_q0, stride, cols);
 }
 
-void vp8_filter_mb_v_edge_sse2(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold, int rows) {
+void arch_vp8_filter_mb_v_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold, int rows) {
 	if (rows == 16) {
 		filter_mb_v_edge_16rows_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold);
 		return;
@@ -616,7 +616,7 @@ void vp8_filter_mb_v_edge_sse2(uint8_t* src_q0, int stride, int edge_limit, int 
 	}
 }
 
-void vp8_filter_subblock_v_edge_sse2(uint8_t* src_q0,
+void arch_vp8_filter_subblock_v_edge(uint8_t* src_q0,
                                      int stride,
                                      int edge_limit,
                                      int interior_limit,
@@ -631,11 +631,11 @@ void vp8_filter_subblock_v_edge_sse2(uint8_t* src_q0,
 	}
 }
 
-void vp8_filter_v_edge_simple_sse2(uint8_t* src_q0, int stride, int filter_limit) {
+void arch_vp8_filter_v_edge_simple(uint8_t* src_q0, int stride, int filter_limit) {
 	filter_v_edge_simple_16rows_sse2(src_q0, stride, filter_limit);
 }
 
-void vp8_filter_h_edge_simple_sse2(uint8_t* src_q0, int stride, int filter_limit) {
+void arch_vp8_filter_h_edge_simple(uint8_t* src_q0, int stride, int filter_limit) {
 	uint8_t* p1_ptr = src_q0 - 2 * stride;
 	uint8_t* p0_ptr = src_q0 - stride;
 	uint8_t* q0_ptr = src_q0;

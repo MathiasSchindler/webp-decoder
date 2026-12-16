@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #if defined(__SSE2__) && (defined(__x86_64__) || defined(_M_X64)) && !defined(VP8_DISABLE_X86_SIMD)
-#define VP8_YUV_RGB_HAVE_SSE2 1
+#define ARCH_VP8_YUV_RGB 1
 /*
  * RGB formatting keeps the scalar C math as the reference.  Extra x86 tiers
  * only widen packing/stores for the same fixed-point equations, and disappear
@@ -16,7 +16,7 @@
 #define VP8_YUV_RGB_HAVE_AVX2 1
 #endif
 
-void vp8_yuv_to_rgb4_sse2(uint8_t y0,
+void arch_vp8_yuv_to_rgb4(uint8_t y0,
                           uint8_t u0,
                           uint8_t v0,
                           uint8_t y1,
@@ -32,14 +32,14 @@ void vp8_yuv_to_rgb4_sse2(uint8_t y0,
                           uint8_t* dst1,
                           uint8_t* dst2,
                           uint8_t* dst3);
-void vp8_upsample_rgb_line_sse2(const uint8_t* top_y,
+void arch_vp8_upsample_rgb_line(const uint8_t* top_y,
                                 const uint8_t* top_u,
                                 const uint8_t* top_v,
                                 const uint8_t* cur_u,
                                 const uint8_t* cur_v,
                                 uint8_t* top_dst,
                                 uint32_t len);
-void vp8_upsample_rgb_line_pair_sse2(const uint8_t* top_y,
+void arch_vp8_upsample_rgb_line_pair(const uint8_t* top_y,
                                      const uint8_t* bottom_y,
                                      const uint8_t* top_u,
                                      const uint8_t* top_v,

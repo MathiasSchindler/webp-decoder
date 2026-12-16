@@ -13,8 +13,9 @@ Design philosophy (same as the decoder work):
 
 Implementation constraint:
 
-- **C11**, no external runtime libraries or standard C library. The current
-  encoder is a Linux x86-64 syscall-only binary; test tools are separate.
+- **C11**, no external runtime libraries or standard C library. On Linux
+  x86-64 the encoder uses system calls; on Windows ARM64 it uses Windows
+  system DLLs. Test tools are separate.
 
 Important note up front: a practical encoder will not be bit-identical to libwebp unless we intentionally clone libwebp’s heuristics. Our oracle strategy is therefore:
 

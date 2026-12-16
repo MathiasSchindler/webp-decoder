@@ -9,3 +9,5 @@ _start:
 	mov %eax, %edi            # exit code
 	mov $60, %eax             # __NR_exit
 	syscall
+
+.section .note.GNU-stack,"",@progbits

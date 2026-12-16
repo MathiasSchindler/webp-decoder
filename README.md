@@ -4,7 +4,7 @@ Two command-line tools for **lossy WebP still images**, built without libc or
 external runtime libraries. Convert WebP to PNG, PPM, or raw YUV, or encode PNG
 to WebP.
 
-## Build
+## Build on Linux x86-64
 
 On Linux x86-64, with GNU Make and a C toolchain:
 
@@ -19,6 +19,30 @@ directory:
 ```sh
 make BUILD_DIR=build/portable NATIVE=0
 ```
+
+## Build on Windows ARM64
+
+Install LLVM for Windows with Clang, LLD, `llvm-lib`, and the Windows ARM64
+compiler builtins. The build does not require the Windows SDK, Visual Studio,
+GNU Make, or a C runtime DLL. The executables use Windows system DLLs for
+operating-system services.
+
+From PowerShell:
+
+```powershell
+.\scripts\build_windows.ps1
+.\build\windows-arm64\decoder.exe -png input.webp output.png
+.\build\windows-arm64\encoder.exe input.png output.webp
+```
+
+Use `-Clang` to select a different LLVM installation and `-BuildDir` for a
+different output directory. Both Windows binaries use the portable codec
+kernels. `-ppm-stream` works on both platforms, but `-ppm-worker` uses Linux
+processes and is not available on Windows. Use Command Prompt or PowerShell
+7.4+ to redirect binary PPM stdout to a file on Windows.
+
+Run the end-to-end smoke check with `python scripts/smoke_platform.py` on
+Windows or `python3 scripts/smoke_platform.py` on Linux after building.
 
 ## Decode WebP
 

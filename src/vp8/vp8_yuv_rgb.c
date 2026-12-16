@@ -1,5 +1,5 @@
 #include "vp8_yuv_rgb.h"
-#include "vp8_yuv_rgb_x86.h"
+#include "../arch/vp8_yuv_rgb.h"
 
 enum {
 	YUV_FIX2 = 6,
@@ -34,8 +34,8 @@ static void vp8_upsample_rgb_line_only(const uint8_t* top_y,
                                        const uint8_t* cur_v,
                                        uint8_t* top_dst,
                                        uint32_t len) {
-#if defined(VP8_YUV_RGB_HAVE_SSE2)
-	vp8_upsample_rgb_line_sse2(top_y, top_u, top_v, cur_u, cur_v, top_dst, len);
+#if defined(ARCH_VP8_YUV_RGB)
+	arch_vp8_upsample_rgb_line(top_y, top_u, top_v, cur_u, cur_v, top_dst, len);
 	return;
 #endif
 	if (len == 0) return;
@@ -99,8 +99,8 @@ static void vp8_upsample_rgb_line_pair_full(const uint8_t* top_y,
                                             uint8_t* top_dst,
                                             uint8_t* bottom_dst,
                                             uint32_t len) {
-#if defined(VP8_YUV_RGB_HAVE_SSE2)
-	vp8_upsample_rgb_line_pair_sse2(top_y, bottom_y, top_u, top_v, cur_u, cur_v, top_dst, bottom_dst, len);
+#if defined(ARCH_VP8_YUV_RGB)
+	arch_vp8_upsample_rgb_line_pair(top_y, bottom_y, top_u, top_v, cur_u, cur_v, top_dst, bottom_dst, len);
 	return;
 #endif
 	if (len == 0) return;

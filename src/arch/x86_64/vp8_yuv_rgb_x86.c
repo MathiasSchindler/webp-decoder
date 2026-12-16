@@ -1,7 +1,7 @@
 #include "vp8_yuv_rgb_x86.h"
 
-#if defined(VP8_YUV_RGB_HAVE_SSE2)
-#include "vp8_yuv_rgb.h"
+#if defined(ARCH_VP8_YUV_RGB)
+#include "../../vp8/vp8_yuv_rgb.h"
 
 #include <emmintrin.h>
 #if defined(VP8_YUV_RGB_HAVE_SSSE3)
@@ -334,7 +334,7 @@ static inline Vp8UvEdge make_uv_edge(uint32_t tl_u,
 }
 #endif
 
-void vp8_yuv_to_rgb4_sse2(uint8_t y0,
+void arch_vp8_yuv_to_rgb4(uint8_t y0,
                           uint8_t u0,
                           uint8_t v0,
                           uint8_t y1,
@@ -372,7 +372,7 @@ void vp8_yuv_to_rgb4_sse2(uint8_t y0,
 	dst3[2] = (uint8_t)(b4 >> 24);
 }
 
-void vp8_upsample_rgb_line_sse2(const uint8_t* top_y,
+void arch_vp8_upsample_rgb_line(const uint8_t* top_y,
                                 const uint8_t* top_u,
                                 const uint8_t* top_v,
                                 const uint8_t* cur_u,
@@ -513,7 +513,7 @@ void vp8_upsample_rgb_line_sse2(const uint8_t* top_y,
 	}
 }
 
-void vp8_upsample_rgb_line_pair_sse2(const uint8_t* top_y,
+void arch_vp8_upsample_rgb_line_pair(const uint8_t* top_y,
                                      const uint8_t* bottom_y,
                                      const uint8_t* top_u,
                                      const uint8_t* top_v,
@@ -662,7 +662,7 @@ void vp8_upsample_rgb_line_pair_sse2(const uint8_t* top_y,
 			const uint8_t bv0 = (uint8_t)((diag_03_v + l_v) >> 1);
 			const uint8_t bu1 = (uint8_t)((diag_12_u + u) >> 1);
 			const uint8_t bv1 = (uint8_t)((diag_12_v + v) >> 1);
-			vp8_yuv_to_rgb4_sse2(top_y[pix0], tu0, tv0, top_y[pix1], tu1, tv1, bottom_y[pix0], bu0, bv0,
+			arch_vp8_yuv_to_rgb4(top_y[pix0], tu0, tv0, top_y[pix1], tu1, tv1, bottom_y[pix0], bu0, bv0,
 			                     bottom_y[pix1], bu1, bv1, top_dst + pix0 * 3u, top_dst + pix1 * 3u,
 			                     bottom_dst + pix0 * 3u, bottom_dst + pix1 * 3u);
 		}

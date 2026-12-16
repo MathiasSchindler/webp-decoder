@@ -1,5 +1,5 @@
 #include "vp8_loopfilter.h"
-#include "vp8_loopfilter_x86.h"
+#include "../arch/vp8_loopfilter.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -106,8 +106,8 @@ static void filter_mb_edge(uint8_t* q0, int step) {
 
 static void filter_mb_v_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold,
                             int size_blocks) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
-	vp8_filter_mb_v_edge_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold, 8 * size_blocks);
+#if defined(ARCH_VP8_LOOPFILTER)
+	arch_vp8_filter_mb_v_edge(src_q0, stride, edge_limit, interior_limit, hev_threshold, 8 * size_blocks);
 	return;
 #endif
 	for (int i = 0; i < 8 * size_blocks; i++) {
@@ -123,8 +123,8 @@ static void filter_mb_v_edge(uint8_t* src_q0, int stride, int edge_limit, int in
 
 static void filter_subblock_v_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold,
                                   int size_blocks) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
-	vp8_filter_subblock_v_edge_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold, 8 * size_blocks);
+#if defined(ARCH_VP8_LOOPFILTER)
+	arch_vp8_filter_subblock_v_edge(src_q0, stride, edge_limit, interior_limit, hev_threshold, 8 * size_blocks);
 	return;
 #endif
 	for (int i = 0; i < 8 * size_blocks; i++) {
@@ -137,13 +137,13 @@ static void filter_subblock_v_edge(uint8_t* src_q0, int stride, int edge_limit, 
 
 static void filter_mb_h_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold,
                             int size_blocks) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
+#if defined(ARCH_VP8_LOOPFILTER)
 	if (size_blocks == 2) {
-		vp8_filter_mb_h_edge_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold);
+		arch_vp8_filter_mb_h_edge(src_q0, stride, edge_limit, interior_limit, hev_threshold);
 		return;
 	}
 	if (size_blocks == 1) {
-		vp8_filter_mb_h_edge8_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold);
+		arch_vp8_filter_mb_h_edge8(src_q0, stride, edge_limit, interior_limit, hev_threshold);
 		return;
 	}
 #endif
@@ -160,13 +160,13 @@ static void filter_mb_h_edge(uint8_t* src_q0, int stride, int edge_limit, int in
 
 static void filter_subblock_h_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold,
                                   int size_blocks) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
+#if defined(ARCH_VP8_LOOPFILTER)
 	if (size_blocks == 2) {
-		vp8_filter_subblock_h_edge_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold);
+		arch_vp8_filter_subblock_h_edge(src_q0, stride, edge_limit, interior_limit, hev_threshold);
 		return;
 	}
 	if (size_blocks == 1) {
-		vp8_filter_subblock_h_edge8_sse2(src_q0, stride, edge_limit, interior_limit, hev_threshold);
+		arch_vp8_filter_subblock_h_edge8(src_q0, stride, edge_limit, interior_limit, hev_threshold);
 		return;
 	}
 #endif
@@ -179,8 +179,8 @@ static void filter_subblock_h_edge(uint8_t* src_q0, int stride, int edge_limit, 
 }
 
 static void filter_v_edge_simple(uint8_t* src_q0, int stride, int filter_limit) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
-	vp8_filter_v_edge_simple_sse2(src_q0, stride, filter_limit);
+#if defined(ARCH_VP8_LOOPFILTER)
+	arch_vp8_filter_v_edge_simple(src_q0, stride, filter_limit);
 #else
 	for (int i = 0; i < 16; i++) {
 		if (simple_threshold(src_q0, 1, filter_limit)) filter_common(src_q0, 1, 1);
@@ -190,8 +190,8 @@ static void filter_v_edge_simple(uint8_t* src_q0, int stride, int filter_limit) 
 }
 
 static void filter_h_edge_simple(uint8_t* src_q0, int stride, int filter_limit) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
-	vp8_filter_h_edge_simple_sse2(src_q0, stride, filter_limit);
+#if defined(ARCH_VP8_LOOPFILTER)
+	arch_vp8_filter_h_edge_simple(src_q0, stride, filter_limit);
 #else
 	for (int i = 0; i < 16; i++) {
 		if (simple_threshold(src_q0, stride, filter_limit)) filter_common(src_q0, stride, 1);
@@ -341,9 +341,9 @@ static int vp8_loopfilter_apply_keyframe_internal(Yuv420Image* padded_img, const
 				}
 
 				if (filter_subblocks) {
-#if defined(VP8_LOOPFILTER_HAVE_SSE2)
+#if defined(ARCH_VP8_LOOPFILTER)
 					if (!profile) {
-						vp8_filter_subblock_v_luma_sse2(y, stride_y, edge_limit, interior_limit, hev_threshold);
+						arch_vp8_filter_subblock_v_luma(y, stride_y, edge_limit, interior_limit, hev_threshold);
 					} else
 #endif
 					{

@@ -11,6 +11,10 @@ Conventions:
 
 ## Running everything
 
+For a focused check of the built CLIs (including Unicode paths, streaming
+output and a PNG→WebP→PNG round trip), run `python scripts/smoke_platform.py`.
+It works on Linux x86-64 and Windows ARM64 without the libwebp tools.
+
 Most scripts rely on libwebp’s oracle tools (`webpinfo`, `dwebp`, sometimes `cwebp`).
 
 You can point scripts at your libwebp build via:

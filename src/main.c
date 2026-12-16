@@ -11,129 +11,128 @@
 #include "decoder/yuv2rgb_png.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/uio.h>
-#include <unistd.h>
 
 static void usage(void) {
-	fmt_write_str(2, "Usage:\n");
-	fmt_write_str(2, "  decoder -info <file.webp>\n");
-	fmt_write_str(2, "  decoder -yuv <file.webp> <out.i420>\n");
-	fmt_write_str(2, "  decoder -yuvf <file.webp> <out.i420>\n");
+	fmt_write_str(OS_STDERR, "Usage:\n");
+	fmt_write_str(OS_STDERR, "  decoder -info <file.webp>\n");
+	fmt_write_str(OS_STDERR, "  decoder -yuv <file.webp> <out.i420>\n");
+	fmt_write_str(OS_STDERR, "  decoder -yuvf <file.webp> <out.i420>\n");
 
-	fmt_write_str(2, "  decoder -probe <file.webp>\n");
-	fmt_write_str(2, "  decoder -dump_mb <file.webp> [mb_index]\n");
-	fmt_write_str(2, "  decoder -ppm <file.webp> <out.ppm>\n");
-	fmt_write_str(2, "  decoder -ppm-stream <file.webp> > <out.ppm>\n");
-	fmt_write_str(2, "  decoder -ppm-worker <file.webp> > <out.ppm>\n");
-	fmt_write_str(2, "  decoder -png <file.webp> <out.png>\n");
-	fmt_write_str(2, "  decoder -profile_stages <file.webp> <out.ppm>\n");
-	fmt_write_str(2, "  decoder -profile_micro <file.webp> <out.ppm>\n");
-	fmt_write_str(2, "  decoder -diff_mb <file.webp> <oracle.i420>\n");
+	fmt_write_str(OS_STDERR, "  decoder -probe <file.webp>\n");
+	fmt_write_str(OS_STDERR, "  decoder -dump_mb <file.webp> [mb_index]\n");
+	fmt_write_str(OS_STDERR, "  decoder -ppm <file.webp> <out.ppm>\n");
+	fmt_write_str(OS_STDERR, "  decoder -ppm-stream <file.webp> > <out.ppm>\n");
+#ifdef WEBP_HAVE_WORKER
+	fmt_write_str(OS_STDERR, "  decoder -ppm-worker <file.webp> > <out.ppm>\n");
+#endif
+	fmt_write_str(OS_STDERR, "  decoder -png <file.webp> <out.png>\n");
+	fmt_write_str(OS_STDERR, "  decoder -profile_stages <file.webp> <out.ppm>\n");
+	fmt_write_str(OS_STDERR, "  decoder -profile_micro <file.webp> <out.ppm>\n");
+	fmt_write_str(OS_STDERR, "  decoder -diff_mb <file.webp> <oracle.i420>\n");
 }
 
 static void print_mb_mode_u8(uint8_t v, const char* const* names, uint32_t n) {
 	if ((uint32_t)v < n && names[v]) {
-		fmt_write_str(1, names[v]);
+		fmt_write_str(OS_STDOUT, names[v]);
 	} else {
-		fmt_write_u32(1, (uint32_t)v);
+		fmt_write_u32(OS_STDOUT, (uint32_t)v);
 	}
 }
 
 static void print_coeff_stats(const Vp8CoeffStats* cs) {
-	fmt_write_str(1, "  Coeff hash:       ");
-	fmt_write_u64(1, cs->coeff_hash_fnv1a64);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Part0 bytes used: ");
-	fmt_write_u32(1, cs->part0_bytes_used);
-	fmt_write_str(1, " /");
-	fmt_write_u32(1, cs->part0_size_bytes);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Token bytes used: ");
-	fmt_write_u32(1, cs->token_part_bytes_used);
-	fmt_write_str(1, " /");
-	fmt_write_u32(1, cs->token_part_size_bytes);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Part0 overread:   ");
-	fmt_write_str(1, cs->part0_overread ? "Yes\n" : "No\n");
-	fmt_write_str(1, "  Part0 overread b: ");
-	fmt_write_u32(1, cs->part0_overread_bytes);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Token overread:   ");
-	fmt_write_str(1, cs->token_overread ? "Yes\n" : "No\n");
-	fmt_write_str(1, "  Token overread b: ");
-	fmt_write_u32(1, cs->token_overread_bytes);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "  Coeff hash:       ");
+	fmt_write_u64(OS_STDOUT, cs->coeff_hash_fnv1a64);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Part0 bytes used: ");
+	fmt_write_u32(OS_STDOUT, cs->part0_bytes_used);
+	fmt_write_str(OS_STDOUT, " /");
+	fmt_write_u32(OS_STDOUT, cs->part0_size_bytes);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Token bytes used: ");
+	fmt_write_u32(OS_STDOUT, cs->token_part_bytes_used);
+	fmt_write_str(OS_STDOUT, " /");
+	fmt_write_u32(OS_STDOUT, cs->token_part_size_bytes);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Part0 overread:   ");
+	fmt_write_str(OS_STDOUT, cs->part0_overread ? "Yes\n" : "No\n");
+	fmt_write_str(OS_STDOUT, "  Part0 overread b: ");
+	fmt_write_u32(OS_STDOUT, cs->part0_overread_bytes);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Token overread:   ");
+	fmt_write_str(OS_STDOUT, cs->token_overread ? "Yes\n" : "No\n");
+	fmt_write_str(OS_STDOUT, "  Token overread b: ");
+	fmt_write_u32(OS_STDOUT, cs->token_overread_bytes);
+	fmt_write_nl(OS_STDOUT);
 	if (cs->token_overread && cs->token_overread_mb_index != 0xFFFFFFFFu) {
-		fmt_write_str(1, "  Token overread @: MB ");
-		fmt_write_u32(1, cs->token_overread_mb_index);
-		fmt_write_str(1, " plane=");
+		fmt_write_str(OS_STDOUT, "  Token overread @: MB ");
+		fmt_write_u32(OS_STDOUT, cs->token_overread_mb_index);
+		fmt_write_str(OS_STDOUT, " plane=");
 		switch (cs->token_overread_plane) {
-			case 0: fmt_write_str(1, "Y"); break;
-			case 1: fmt_write_str(1, "Y2"); break;
-			case 2: fmt_write_str(1, "U"); break;
-			case 3: fmt_write_str(1, "V"); break;
-			default: fmt_write_str(1, "?"); break;
+			case 0: fmt_write_str(OS_STDOUT, "Y"); break;
+			case 1: fmt_write_str(OS_STDOUT, "Y2"); break;
+			case 2: fmt_write_str(OS_STDOUT, "U"); break;
+			case 3: fmt_write_str(OS_STDOUT, "V"); break;
+			default: fmt_write_str(OS_STDOUT, "?"); break;
 		}
-		fmt_write_str(1, " blk=");
-		fmt_write_u32(1, cs->token_overread_block_index);
-		fmt_write_str(1, " i=");
-		fmt_write_u32(1, cs->token_overread_coeff_i);
-		fmt_write_str(1, " stage=");
-		fmt_write_u32(1, cs->token_overread_stage);
-		fmt_write_nl(1);
+		fmt_write_str(OS_STDOUT, " blk=");
+		fmt_write_u32(OS_STDOUT, cs->token_overread_block_index);
+		fmt_write_str(OS_STDOUT, " i=");
+		fmt_write_u32(OS_STDOUT, cs->token_overread_coeff_i);
+		fmt_write_str(OS_STDOUT, " stage=");
+		fmt_write_u32(OS_STDOUT, cs->token_overread_stage);
+		fmt_write_nl(OS_STDOUT);
 	}
 }
 
 static void print_token_entropy_profile(const Vp8CoeffStats* cs) {
-	fmt_write_str(1, "  Coeff bool calls: ");
-	fmt_write_u64(1, cs->coeff_bool_calls);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff token bools:");
-	fmt_write_u64(1, cs->coeff_token_bool_calls);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff token reads:");
-	fmt_write_u64(1, cs->coeff_token_reads);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff path bits:  ");
-	fmt_write_u64(1, cs->coeff_token_path_bits);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff zero tokens:");
-	fmt_write_u32(1, cs->coeff_zero_tokens);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff one tokens: ");
-	fmt_write_u32(1, cs->coeff_one_tokens);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff sign bits:  ");
-	fmt_write_u32(1, cs->coeff_sign_bits);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff ctx updates:");
-	fmt_write_u32(1, cs->coeff_context_updates);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Coeff extra bits: ");
-	fmt_write_u64(1, cs->coeff_extra_bits);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  Extra CAT1..6:    ");
+	fmt_write_str(OS_STDOUT, "  Coeff bool calls: ");
+	fmt_write_u64(OS_STDOUT, cs->coeff_bool_calls);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff token bools:");
+	fmt_write_u64(OS_STDOUT, cs->coeff_token_bool_calls);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff token reads:");
+	fmt_write_u64(OS_STDOUT, cs->coeff_token_reads);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff path bits:  ");
+	fmt_write_u64(OS_STDOUT, cs->coeff_token_path_bits);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff zero tokens:");
+	fmt_write_u32(OS_STDOUT, cs->coeff_zero_tokens);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff one tokens: ");
+	fmt_write_u32(OS_STDOUT, cs->coeff_one_tokens);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff sign bits:  ");
+	fmt_write_u32(OS_STDOUT, cs->coeff_sign_bits);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff ctx updates:");
+	fmt_write_u32(OS_STDOUT, cs->coeff_context_updates);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Coeff extra bits: ");
+	fmt_write_u64(OS_STDOUT, cs->coeff_extra_bits);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  Extra CAT1..6:    ");
 	for (int i = 0; i < 6; i++) {
-		if (i) fmt_write_str(1, "/");
-		fmt_write_u32(1, cs->coeff_extra_category_counts[i]);
+		if (i) fmt_write_str(OS_STDOUT, "/");
+		fmt_write_u32(OS_STDOUT, cs->coeff_extra_category_counts[i]);
 	}
-	fmt_write_nl(1);
+	fmt_write_nl(OS_STDOUT);
 }
 
 static int cmd_probe(const char* path) {
 	ByteSpan file;
 	if (os_map_file_readonly(path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -145,7 +144,7 @@ static int cmd_probe(const char* path) {
 
 	Vp8CoeffStats base;
 	if (vp8_decode_coeff_stats(vp8_payload, &base) != 0) {
-		fmt_write_str(2, "error: VP8 macroblock/token decode failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 macroblock/token decode failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -153,7 +152,7 @@ static int cmd_probe(const char* path) {
 	const size_t pad = 2048;
 	uint8_t* buf = (uint8_t*)malloc(vp8_payload.size + pad);
 	if (!buf) {
-		fmt_write_str(2, "error: out of memory\n");
+		fmt_write_str(OS_STDERR, "error: out of memory\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -163,7 +162,7 @@ static int cmd_probe(const char* path) {
 	memset(buf + vp8_payload.size, 0x00, pad);
 	ByteSpan vp8_zpad = {.data = buf, .size = vp8_payload.size + pad};
 	if (vp8_decode_coeff_stats(vp8_zpad, &zpad) != 0) {
-		fmt_write_str(2, "error: padded(0x00) decode failed\n");
+		fmt_write_str(OS_STDERR, "error: padded(0x00) decode failed\n");
 		free(buf);
 		os_unmap_file(file);
 		return 1;
@@ -173,30 +172,30 @@ static int cmd_probe(const char* path) {
 	memset(buf + vp8_payload.size, 0xFF, pad);
 	ByteSpan vp8_fpad = {.data = buf, .size = vp8_payload.size + pad};
 	if (vp8_decode_coeff_stats(vp8_fpad, &fpad) != 0) {
-		fmt_write_str(2, "error: padded(0xFF) decode failed\n");
+		fmt_write_str(OS_STDERR, "error: padded(0xFF) decode failed\n");
 		free(buf);
 		os_unmap_file(file);
 		return 1;
 	}
 
-	fmt_write_str(1, "File: ");
-	fmt_write_str(1, path);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "File: ");
+	fmt_write_str(OS_STDOUT, path);
+	fmt_write_nl(OS_STDOUT);
 
-	fmt_write_str(1, "Baseline:\n");
+	fmt_write_str(OS_STDOUT, "Baseline:\n");
 	print_coeff_stats(&base);
 
-	fmt_write_str(1, "Padded (0x00, +2048 bytes):\n");
+	fmt_write_str(OS_STDOUT, "Padded (0x00, +2048 bytes):\n");
 	print_coeff_stats(&zpad);
 
-	fmt_write_str(1, "Padded (0xFF, +2048 bytes):\n");
+	fmt_write_str(OS_STDOUT, "Padded (0xFF, +2048 bytes):\n");
 	print_coeff_stats(&fpad);
 
-	fmt_write_str(1, "Probe result (hash equality):\n");
-	fmt_write_str(1, "  baseline vs 0x00: ");
-	fmt_write_str(1, (base.coeff_hash_fnv1a64 == zpad.coeff_hash_fnv1a64) ? "SAME\n" : "DIFF\n");
-	fmt_write_str(1, "  0x00 vs 0xFF:     ");
-	fmt_write_str(1, (zpad.coeff_hash_fnv1a64 == fpad.coeff_hash_fnv1a64) ? "SAME\n" : "DIFF\n");
+	fmt_write_str(OS_STDOUT, "Probe result (hash equality):\n");
+	fmt_write_str(OS_STDOUT, "  baseline vs 0x00: ");
+	fmt_write_str(OS_STDOUT, (base.coeff_hash_fnv1a64 == zpad.coeff_hash_fnv1a64) ? "SAME\n" : "DIFF\n");
+	fmt_write_str(OS_STDOUT, "  0x00 vs 0xFF:     ");
+	fmt_write_str(OS_STDOUT, (zpad.coeff_hash_fnv1a64 == fpad.coeff_hash_fnv1a64) ? "SAME\n" : "DIFF\n");
 
 	free(buf);
 	os_unmap_file(file);
@@ -206,14 +205,14 @@ static int cmd_probe(const char* path) {
 static int cmd_dump_mb(const char* path, uint32_t mb_index) {
 	ByteSpan file;
 	if (os_map_file_readonly(path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -225,13 +224,13 @@ static int cmd_dump_mb(const char* path, uint32_t mb_index) {
 
 	Vp8DecodedFrame f;
 	if (vp8_decode_decoded_frame(vp8_payload, &f) != 0) {
-		fmt_write_str(2, "error: VP8 macroblock/token decode failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 macroblock/token decode failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
 	if (mb_index >= f.mb_total) {
-		fmt_write_str(2, "error: mb_index out of range\n");
+		fmt_write_str(OS_STDERR, "error: mb_index out of range\n");
 		vp8_decoded_frame_free(&f);
 		os_unmap_file(file);
 		return 1;
@@ -242,117 +241,117 @@ static int cmd_dump_mb(const char* path, uint32_t mb_index) {
 	static const char* const bmode_names[10] = {"B_DC", "B_TM", "B_VE", "B_HE", "B_LD", "B_RD", "B_VR", "B_VL", "B_HD",
 	                                         "B_HU"};
 
-	fmt_write_str(1, "File: ");
-	fmt_write_str(1, path);
-	fmt_write_nl(1);
-	fmt_write_str(1, "MB index: ");
-	fmt_write_u32(1, mb_index);
-	fmt_write_str(1, " (cols=");
-	fmt_write_u32(1, f.mb_cols);
-	fmt_write_str(1, ", rows=");
-	fmt_write_u32(1, f.mb_rows);
-	fmt_write_str(1, ")\n");
+	fmt_write_str(OS_STDOUT, "File: ");
+	fmt_write_str(OS_STDOUT, path);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "MB index: ");
+	fmt_write_u32(OS_STDOUT, mb_index);
+	fmt_write_str(OS_STDOUT, " (cols=");
+	fmt_write_u32(OS_STDOUT, f.mb_cols);
+	fmt_write_str(OS_STDOUT, ", rows=");
+	fmt_write_u32(OS_STDOUT, f.mb_rows);
+	fmt_write_str(OS_STDOUT, ")\n");
 
-	fmt_write_str(1, "  q_index:    ");
-	fmt_write_u32(1, f.q_index);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  dq (y1dc,y2dc,y2ac,uvdc,uvac): ");
-	fmt_write_i32(1, f.y1_dc_delta_q);
-	fmt_write_str(1, " ");
-	fmt_write_i32(1, f.y2_dc_delta_q);
-	fmt_write_str(1, " ");
-	fmt_write_i32(1, f.y2_ac_delta_q);
-	fmt_write_str(1, " ");
-	fmt_write_i32(1, f.uv_dc_delta_q);
-	fmt_write_str(1, " ");
-	fmt_write_i32(1, f.uv_ac_delta_q);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "  q_index:    ");
+	fmt_write_u32(OS_STDOUT, f.q_index);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  dq (y1dc,y2dc,y2ac,uvdc,uvac): ");
+	fmt_write_i32(OS_STDOUT, f.y1_dc_delta_q);
+	fmt_write_str(OS_STDOUT, " ");
+	fmt_write_i32(OS_STDOUT, f.y2_dc_delta_q);
+	fmt_write_str(OS_STDOUT, " ");
+	fmt_write_i32(OS_STDOUT, f.y2_ac_delta_q);
+	fmt_write_str(OS_STDOUT, " ");
+	fmt_write_i32(OS_STDOUT, f.uv_dc_delta_q);
+	fmt_write_str(OS_STDOUT, " ");
+	fmt_write_i32(OS_STDOUT, f.uv_ac_delta_q);
+	fmt_write_nl(OS_STDOUT);
 
-	fmt_write_str(1, "  segmentation_enabled: ");
-	fmt_write_u32(1, f.segmentation_enabled);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "  segmentation_enabled: ");
+	fmt_write_u32(OS_STDOUT, f.segmentation_enabled);
+	fmt_write_nl(OS_STDOUT);
 	if (f.segmentation_enabled) {
-		fmt_write_str(1, "  segmentation_abs:     ");
-		fmt_write_u32(1, f.segmentation_abs);
-		fmt_write_nl(1);
-		fmt_write_str(1, "  seg_quant_idx:        ");
+		fmt_write_str(OS_STDOUT, "  segmentation_abs:     ");
+		fmt_write_u32(OS_STDOUT, f.segmentation_abs);
+		fmt_write_nl(OS_STDOUT);
+		fmt_write_str(OS_STDOUT, "  seg_quant_idx:        ");
 		for (int i = 0; i < 4; i++) {
-			fmt_write_i32(1, f.seg_quant_idx[i]);
-			fmt_write_str(1, (i == 3) ? "\n" : " ");
+			fmt_write_i32(OS_STDOUT, f.seg_quant_idx[i]);
+			fmt_write_str(OS_STDOUT, (i == 3) ? "\n" : " ");
 		}
 	}
 
-	fmt_write_str(1, "  segment_id: ");
-	fmt_write_u32(1, f.segment_id[mb_index]);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  skip_coeff: ");
-	fmt_write_u32(1, f.skip_coeff[mb_index]);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  ymode:      ");
+	fmt_write_str(OS_STDOUT, "  segment_id: ");
+	fmt_write_u32(OS_STDOUT, f.segment_id[mb_index]);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  skip_coeff: ");
+	fmt_write_u32(OS_STDOUT, f.skip_coeff[mb_index]);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  ymode:      ");
 	print_mb_mode_u8(f.ymode[mb_index], ymode_names, 5);
-	fmt_write_nl(1);
-	fmt_write_str(1, "  uv_mode:    ");
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "  uv_mode:    ");
 	print_mb_mode_u8(f.uv_mode[mb_index], uv_names, 4);
-	fmt_write_nl(1);
+	fmt_write_nl(OS_STDOUT);
 
 	if (f.ymode[mb_index] == 4) {
-		fmt_write_str(1, "  bmode 4x4:\n");
+		fmt_write_str(OS_STDOUT, "  bmode 4x4:\n");
 		for (uint32_t rr = 0; rr < 4; rr++) {
-			fmt_write_str(1, "    ");
+			fmt_write_str(OS_STDOUT, "    ");
 			for (uint32_t cc = 0; cc < 4; cc++) {
 				uint8_t m = f.bmode[(size_t)mb_index * 16u + (size_t)(rr * 4u + cc)];
 				print_mb_mode_u8(m, bmode_names, 10);
-				fmt_write_str(1, (cc == 3) ? "\n" : " ");
+				fmt_write_str(OS_STDOUT, (cc == 3) ? "\n" : " ");
 			}
 		}
 	}
 
 	// Print coefficient samples (enough to spot obvious corruption).
 	const int16_t* y2 = f.coeff_y2 + (size_t)mb_index * 16u;
-	fmt_write_str(1, "  Y2 coeff[0..15]: ");
+	fmt_write_str(OS_STDOUT, "  Y2 coeff[0..15]: ");
 	for (int i = 0; i < 16; i++) {
-		fmt_write_i32(1, y2[i]);
-		fmt_write_str(1, (i == 15) ? "\n" : " ");
+		fmt_write_i32(OS_STDOUT, y2[i]);
+		fmt_write_str(OS_STDOUT, (i == 15) ? "\n" : " ");
 	}
 	const int16_t* y0 = f.coeff_y + ((size_t)mb_index * 16u + 0u) * 16u;
-	fmt_write_str(1, "  Y block0 coeff[0..15]: ");
+	fmt_write_str(OS_STDOUT, "  Y block0 coeff[0..15]: ");
 	for (int i = 0; i < 16; i++) {
-		fmt_write_i32(1, y0[i]);
-		fmt_write_str(1, (i == 15) ? "\n" : " ");
+		fmt_write_i32(OS_STDOUT, y0[i]);
+		fmt_write_str(OS_STDOUT, (i == 15) ? "\n" : " ");
 	}
 	const int16_t* u0 = f.coeff_u + ((size_t)mb_index * 4u + 0u) * 16u;
-	fmt_write_str(1, "  U block0 coeff[0..15]: ");
+	fmt_write_str(OS_STDOUT, "  U block0 coeff[0..15]: ");
 	for (int i = 0; i < 16; i++) {
-		fmt_write_i32(1, u0[i]);
-		fmt_write_str(1, (i == 15) ? "\n" : " ");
+		fmt_write_i32(OS_STDOUT, u0[i]);
+		fmt_write_str(OS_STDOUT, (i == 15) ? "\n" : " ");
 	}
 	const int16_t* v0 = f.coeff_v + ((size_t)mb_index * 4u + 0u) * 16u;
-	fmt_write_str(1, "  V block0 coeff[0..15]: ");
+	fmt_write_str(OS_STDOUT, "  V block0 coeff[0..15]: ");
 	for (int i = 0; i < 16; i++) {
-		fmt_write_i32(1, v0[i]);
-		fmt_write_str(1, (i == 15) ? "\n" : " ");
+		fmt_write_i32(OS_STDOUT, v0[i]);
+		fmt_write_str(OS_STDOUT, (i == 15) ? "\n" : " ");
 	}
 
 	// Quick view of chroma DCs across all 4 sub-blocks.
-	fmt_write_str(1, "  U DCs: ");
+	fmt_write_str(OS_STDOUT, "  U DCs: ");
 	for (int b = 0; b < 4; b++) {
 		const int16_t* ub = f.coeff_u + ((size_t)mb_index * 4u + (size_t)b) * 16u;
-		fmt_write_i32(1, ub[0]);
-		fmt_write_str(1, (b == 3) ? "\n" : " ");
+		fmt_write_i32(OS_STDOUT, ub[0]);
+		fmt_write_str(OS_STDOUT, (b == 3) ? "\n" : " ");
 	}
-	fmt_write_str(1, "  V DCs: ");
+	fmt_write_str(OS_STDOUT, "  V DCs: ");
 	for (int b = 0; b < 4; b++) {
 		const int16_t* vb = f.coeff_v + ((size_t)mb_index * 4u + (size_t)b) * 16u;
-		fmt_write_i32(1, vb[0]);
-		fmt_write_str(1, (b == 3) ? "\n" : " ");
+		fmt_write_i32(OS_STDOUT, vb[0]);
+		fmt_write_str(OS_STDOUT, (b == 3) ? "\n" : " ");
 	}
 
 	// Also show global stats summary relevant to the overread concerns.
-	fmt_write_str(1, "  Token overread: ");
-	fmt_write_str(1, f.stats.token_overread ? "Yes\n" : "No\n");
-	fmt_write_str(1, "  Token overread b: ");
-	fmt_write_u32(1, f.stats.token_overread_bytes);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "  Token overread: ");
+	fmt_write_str(OS_STDOUT, f.stats.token_overread ? "Yes\n" : "No\n");
+	fmt_write_str(OS_STDOUT, "  Token overread b: ");
+	fmt_write_u32(OS_STDOUT, f.stats.token_overread_bytes);
+	fmt_write_nl(OS_STDOUT);
 
 	vp8_decoded_frame_free(&f);
 	os_unmap_file(file);
@@ -362,44 +361,44 @@ static int cmd_dump_mb(const char* path, uint32_t mb_index) {
 static int cmd_info(const char* path) {
 	ByteSpan file;
 	if (os_map_file_readonly(path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
-	fmt_write_str(1, "File: ");
-	fmt_write_str(1, path);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "File: ");
+	fmt_write_str(OS_STDOUT, path);
+	fmt_write_nl(OS_STDOUT);
 
-	fmt_write_str(1, "RIFF size: ");
-	fmt_write_u32(1, c.riff_size);
-	fmt_write_str(1, " (expected total ");
-	fmt_write_size(1, (size_t)c.riff_size + 8);
-	fmt_write_str(1, ", actual ");
-	fmt_write_size(1, c.actual_size);
-	fmt_write_str(1, ")\n");
+	fmt_write_str(OS_STDOUT, "RIFF size: ");
+	fmt_write_u32(OS_STDOUT, c.riff_size);
+	fmt_write_str(OS_STDOUT, " (expected total ");
+	fmt_write_size(OS_STDOUT, (size_t)c.riff_size + 8);
+	fmt_write_str(OS_STDOUT, ", actual ");
+	fmt_write_size(OS_STDOUT, c.actual_size);
+	fmt_write_str(OS_STDOUT, ")\n");
 
 	size_t vp8_chunk_header_off = (c.vp8_chunk_offset >= 8) ? (c.vp8_chunk_offset - 8) : 0;
 	uint32_t vp8_total_len = c.vp8_chunk_size + 8;
 
-	fmt_write_str(1, "Chunk VP8  at offset ");
-	fmt_write_size(1, vp8_chunk_header_off);
-	fmt_write_str(1, ", length ");
-	fmt_write_u32(1, vp8_total_len);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "Chunk VP8  at offset ");
+	fmt_write_size(OS_STDOUT, vp8_chunk_header_off);
+	fmt_write_str(OS_STDOUT, ", length ");
+	fmt_write_u32(OS_STDOUT, vp8_total_len);
+	fmt_write_nl(OS_STDOUT);
 
-	fmt_write_str(1, "  (payload offset ");
-	fmt_write_size(1, c.vp8_chunk_offset);
-	fmt_write_str(1, ", payload length ");
-	fmt_write_u32(1, c.vp8_chunk_size);
-	fmt_write_str(1, ")\n");
+	fmt_write_str(OS_STDOUT, "  (payload offset ");
+	fmt_write_size(OS_STDOUT, c.vp8_chunk_offset);
+	fmt_write_str(OS_STDOUT, ", payload length ");
+	fmt_write_u32(OS_STDOUT, c.vp8_chunk_size);
+	fmt_write_str(OS_STDOUT, ")\n");
 
 	ByteSpan vp8_payload = {
 		.data = file.data + c.vp8_chunk_offset,
@@ -407,177 +406,177 @@ static int cmd_info(const char* path) {
 	};
 	Vp8KeyFrameHeader h;
 	if (vp8_parse_keyframe_header(vp8_payload, &h) != 0) {
-		fmt_write_str(2, "error: VP8 key-frame header parse failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 key-frame header parse failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 	{
-		fmt_write_str(1, "  Parsing lossy bitstream...\n");
-		fmt_write_str(1, "  Key frame:        ");
-		fmt_write_str(1, h.is_key_frame ? "Yes\n" : "No\n");
-		fmt_write_str(1, "  Profile:          ");
-		fmt_write_u32(1, h.profile);
-		fmt_write_nl(1);
-		fmt_write_str(1, "  Display:          ");
-		fmt_write_str(1, h.show_frame ? "Yes\n" : "No\n");
-		fmt_write_str(1, "  Part. 0 length:   ");
-		fmt_write_u32(1, (uint32_t)h.first_partition_len);
-		fmt_write_nl(1);
-		fmt_write_str(1, "  Width:            ");
-		fmt_write_u32(1, h.width);
-		fmt_write_nl(1);
-		fmt_write_str(1, "  X scale:          ");
-		fmt_write_u32(1, h.x_scale);
-		fmt_write_nl(1);
-		fmt_write_str(1, "  Height:           ");
-		fmt_write_u32(1, h.height);
-		fmt_write_nl(1);
-		fmt_write_str(1, "  Y scale:          ");
-		fmt_write_u32(1, h.y_scale);
-		fmt_write_nl(1);
+		fmt_write_str(OS_STDOUT, "  Parsing lossy bitstream...\n");
+		fmt_write_str(OS_STDOUT, "  Key frame:        ");
+		fmt_write_str(OS_STDOUT, h.is_key_frame ? "Yes\n" : "No\n");
+		fmt_write_str(OS_STDOUT, "  Profile:          ");
+		fmt_write_u32(OS_STDOUT, h.profile);
+		fmt_write_nl(OS_STDOUT);
+		fmt_write_str(OS_STDOUT, "  Display:          ");
+		fmt_write_str(OS_STDOUT, h.show_frame ? "Yes\n" : "No\n");
+		fmt_write_str(OS_STDOUT, "  Part. 0 length:   ");
+		fmt_write_u32(OS_STDOUT, (uint32_t)h.first_partition_len);
+		fmt_write_nl(OS_STDOUT);
+		fmt_write_str(OS_STDOUT, "  Width:            ");
+		fmt_write_u32(OS_STDOUT, h.width);
+		fmt_write_nl(OS_STDOUT);
+		fmt_write_str(OS_STDOUT, "  X scale:          ");
+		fmt_write_u32(OS_STDOUT, h.x_scale);
+		fmt_write_nl(OS_STDOUT);
+		fmt_write_str(OS_STDOUT, "  Height:           ");
+		fmt_write_u32(OS_STDOUT, h.height);
+		fmt_write_nl(OS_STDOUT);
+		fmt_write_str(OS_STDOUT, "  Y scale:          ");
+		fmt_write_u32(OS_STDOUT, h.y_scale);
+		fmt_write_nl(OS_STDOUT);
 
 		Vp8FrameHeaderBasic fh;
 		if (vp8_parse_frame_header_basic(vp8_payload, &fh) != 0) {
-			fmt_write_str(2, "error: VP8 frame header parse failed\n");
+			fmt_write_str(OS_STDERR, "error: VP8 frame header parse failed\n");
 			os_unmap_file(file);
 			return 1;
 		}
 		{
-			fmt_write_str(1, "  Color space:      ");
-			fmt_write_u32(1, fh.color_space);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Clamp type:       ");
-			fmt_write_u32(1, fh.clamp_type);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Use segment:      ");
-			fmt_write_u32(1, fh.use_segment);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Simple filter:    ");
-			fmt_write_u32(1, fh.simple_filter);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Level:            ");
-			fmt_write_u32(1, fh.filter_level);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Sharpness:        ");
-			fmt_write_u32(1, fh.sharpness);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Use lf delta:     ");
-			fmt_write_u32(1, fh.use_lf_delta);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Total partitions: ");
-			fmt_write_u32(1, fh.total_partitions);
-			fmt_write_nl(1);
+			fmt_write_str(OS_STDOUT, "  Color space:      ");
+			fmt_write_u32(OS_STDOUT, fh.color_space);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Clamp type:       ");
+			fmt_write_u32(OS_STDOUT, fh.clamp_type);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Use segment:      ");
+			fmt_write_u32(OS_STDOUT, fh.use_segment);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Simple filter:    ");
+			fmt_write_u32(OS_STDOUT, fh.simple_filter);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Level:            ");
+			fmt_write_u32(OS_STDOUT, fh.filter_level);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Sharpness:        ");
+			fmt_write_u32(OS_STDOUT, fh.sharpness);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Use lf delta:     ");
+			fmt_write_u32(OS_STDOUT, fh.use_lf_delta);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Total partitions: ");
+			fmt_write_u32(OS_STDOUT, fh.total_partitions);
+			fmt_write_nl(OS_STDOUT);
 			// If multiple token partitions exist, print their lengths.
 			if (fh.total_partitions > 1) {
 				for (uint32_t i = 1; i < fh.total_partitions; i++) {
-					fmt_write_str(1, "  Part. ");
-					fmt_write_u32(1, i);
-					fmt_write_str(1, " length:   ");
-					fmt_write_u32(1, fh.part_sizes[i]);
-					fmt_write_nl(1);
+					fmt_write_str(OS_STDOUT, "  Part. ");
+					fmt_write_u32(OS_STDOUT, i);
+					fmt_write_str(OS_STDOUT, " length:   ");
+					fmt_write_u32(OS_STDOUT, fh.part_sizes[i]);
+					fmt_write_nl(OS_STDOUT);
 				}
 			}
-			fmt_write_str(1, "  Base Q:           ");
-			fmt_write_u32(1, fh.base_q);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  DQ Y1 DC:         ");
-			fmt_write_i32(1, fh.dq_y1_dc);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  DQ Y2 DC:         ");
-			fmt_write_i32(1, fh.dq_y2_dc);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  DQ Y2 AC:         ");
-			fmt_write_i32(1, fh.dq_y2_ac);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  DQ UV DC:         ");
-			fmt_write_i32(1, fh.dq_uv_dc);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  DQ UV AC:         ");
-			fmt_write_i32(1, fh.dq_uv_ac);
-			fmt_write_nl(1);
+			fmt_write_str(OS_STDOUT, "  Base Q:           ");
+			fmt_write_u32(OS_STDOUT, fh.base_q);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  DQ Y1 DC:         ");
+			fmt_write_i32(OS_STDOUT, fh.dq_y1_dc);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  DQ Y2 DC:         ");
+			fmt_write_i32(OS_STDOUT, fh.dq_y2_dc);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  DQ Y2 AC:         ");
+			fmt_write_i32(OS_STDOUT, fh.dq_y2_ac);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  DQ UV DC:         ");
+			fmt_write_i32(OS_STDOUT, fh.dq_uv_dc);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  DQ UV AC:         ");
+			fmt_write_i32(OS_STDOUT, fh.dq_uv_ac);
+			fmt_write_nl(OS_STDOUT);
 		}
 
 
 		Vp8CoeffStats cs;
 		if (vp8_decode_coeff_stats(vp8_payload, &cs) != 0) {
-			fmt_write_str(2, "error: VP8 macroblock/token decode failed\n");
+			fmt_write_str(OS_STDERR, "error: VP8 macroblock/token decode failed\n");
 			os_unmap_file(file);
 			return 1;
 		}
 		{
-			fmt_write_str(1, "  MB cols:          ");
-			fmt_write_u32(1, cs.mb_cols);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  MB rows:          ");
-			fmt_write_u32(1, cs.mb_rows);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  MB total:         ");
-			fmt_write_u32(1, cs.mb_total);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  MB skip_coeff:    ");
-			fmt_write_u32(1, cs.mb_skip_coeff);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  MB B_PRED:        ");
-			fmt_write_u32(1, cs.mb_b_pred);
-			fmt_write_nl(1);
+			fmt_write_str(OS_STDOUT, "  MB cols:          ");
+			fmt_write_u32(OS_STDOUT, cs.mb_cols);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  MB rows:          ");
+			fmt_write_u32(OS_STDOUT, cs.mb_rows);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  MB total:         ");
+			fmt_write_u32(OS_STDOUT, cs.mb_total);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  MB skip_coeff:    ");
+			fmt_write_u32(OS_STDOUT, cs.mb_skip_coeff);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  MB B_PRED:        ");
+			fmt_write_u32(OS_STDOUT, cs.mb_b_pred);
+			fmt_write_nl(OS_STDOUT);
 			print_coeff_stats(&cs);
-			fmt_write_str(1, "  Ymode DC:         ");
-			fmt_write_u32(1, cs.ymode_counts[0]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Ymode V:          ");
-			fmt_write_u32(1, cs.ymode_counts[1]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Ymode H:          ");
-			fmt_write_u32(1, cs.ymode_counts[2]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Ymode TM:         ");
-			fmt_write_u32(1, cs.ymode_counts[3]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Ymode B_PRED:     ");
-			fmt_write_u32(1, cs.ymode_counts[4]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  UVmode DC:        ");
-			fmt_write_u32(1, cs.uv_mode_counts[0]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  UVmode V:         ");
-			fmt_write_u32(1, cs.uv_mode_counts[1]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  UVmode H:         ");
-			fmt_write_u32(1, cs.uv_mode_counts[2]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  UVmode TM:        ");
-			fmt_write_u32(1, cs.uv_mode_counts[3]);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Coeff nonzero:    ");
-			fmt_write_u32(1, cs.coeff_nonzero_total);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Coeff EOB tokens: ");
-			fmt_write_u32(1, cs.coeff_eob_tokens);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Coeff abs max:    ");
-			fmt_write_u32(1, cs.coeff_abs_max);
-			fmt_write_nl(1);
+			fmt_write_str(OS_STDOUT, "  Ymode DC:         ");
+			fmt_write_u32(OS_STDOUT, cs.ymode_counts[0]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Ymode V:          ");
+			fmt_write_u32(OS_STDOUT, cs.ymode_counts[1]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Ymode H:          ");
+			fmt_write_u32(OS_STDOUT, cs.ymode_counts[2]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Ymode TM:         ");
+			fmt_write_u32(OS_STDOUT, cs.ymode_counts[3]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Ymode B_PRED:     ");
+			fmt_write_u32(OS_STDOUT, cs.ymode_counts[4]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  UVmode DC:        ");
+			fmt_write_u32(OS_STDOUT, cs.uv_mode_counts[0]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  UVmode V:         ");
+			fmt_write_u32(OS_STDOUT, cs.uv_mode_counts[1]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  UVmode H:         ");
+			fmt_write_u32(OS_STDOUT, cs.uv_mode_counts[2]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  UVmode TM:        ");
+			fmt_write_u32(OS_STDOUT, cs.uv_mode_counts[3]);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Coeff nonzero:    ");
+			fmt_write_u32(OS_STDOUT, cs.coeff_nonzero_total);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Coeff EOB tokens: ");
+			fmt_write_u32(OS_STDOUT, cs.coeff_eob_tokens);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Coeff abs max:    ");
+			fmt_write_u32(OS_STDOUT, cs.coeff_abs_max);
+			fmt_write_nl(OS_STDOUT);
 			print_token_entropy_profile(&cs);
-			fmt_write_str(1, "  Blocks nonzero Y2:");
-			fmt_write_u32(1, cs.blocks_nonzero_y2);
-			fmt_write_str(1, " /");
-			fmt_write_u32(1, cs.blocks_total_y2);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Blocks nonzero Y: ");
-			fmt_write_u32(1, cs.blocks_nonzero_y);
-			fmt_write_str(1, " /");
-			fmt_write_u32(1, cs.blocks_total_y);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Blocks nonzero U: ");
-			fmt_write_u32(1, cs.blocks_nonzero_u);
-			fmt_write_str(1, " /");
-			fmt_write_u32(1, cs.blocks_total_u);
-			fmt_write_nl(1);
-			fmt_write_str(1, "  Blocks nonzero V: ");
-			fmt_write_u32(1, cs.blocks_nonzero_v);
-			fmt_write_str(1, " /");
-			fmt_write_u32(1, cs.blocks_total_v);
-			fmt_write_nl(1);
+			fmt_write_str(OS_STDOUT, "  Blocks nonzero Y2:");
+			fmt_write_u32(OS_STDOUT, cs.blocks_nonzero_y2);
+			fmt_write_str(OS_STDOUT, " /");
+			fmt_write_u32(OS_STDOUT, cs.blocks_total_y2);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Blocks nonzero Y: ");
+			fmt_write_u32(OS_STDOUT, cs.blocks_nonzero_y);
+			fmt_write_str(OS_STDOUT, " /");
+			fmt_write_u32(OS_STDOUT, cs.blocks_total_y);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Blocks nonzero U: ");
+			fmt_write_u32(OS_STDOUT, cs.blocks_nonzero_u);
+			fmt_write_str(OS_STDOUT, " /");
+			fmt_write_u32(OS_STDOUT, cs.blocks_total_u);
+			fmt_write_nl(OS_STDOUT);
+			fmt_write_str(OS_STDOUT, "  Blocks nonzero V: ");
+			fmt_write_u32(OS_STDOUT, cs.blocks_nonzero_v);
+			fmt_write_str(OS_STDOUT, " /");
+			fmt_write_u32(OS_STDOUT, cs.blocks_total_v);
+			fmt_write_nl(OS_STDOUT);
 		}
 	}
 
@@ -585,59 +584,26 @@ static int cmd_info(const char* path) {
 	return 0;
 }
 
-static int write_i420_plane(int fd, uint8_t* plane, size_t width, size_t height, size_t stride) {
-	if (stride == width) return os_write_all(fd, plane, width * height);
-
-	struct iovec rows[128];
-	const size_t max_rows = sizeof(rows) / sizeof(rows[0]);
-	for (size_t y = 0; y < height;) {
-		const size_t n = height - y < max_rows ? height - y : max_rows;
-		for (size_t i = 0; i < n; i++) {
-			rows[i].iov_base = plane + (y + i) * stride;
-			rows[i].iov_len = width;
-		}
-		for (size_t i = 0; i < n;) {
-			ssize_t written = writev(fd, rows + i, (int)(n - i));
-			if (written < 0) {
-				if (errno == EINTR) continue;
-				return -1;
-			}
-			if (written == 0) {
-				errno = EIO;
-				return -1;
-			}
-			size_t bytes = (size_t)written;
-			while (i < n && bytes >= rows[i].iov_len) bytes -= rows[i++].iov_len;
-			if (bytes != 0) {
-				rows[i].iov_base = (uint8_t*)rows[i].iov_base + bytes;
-				rows[i].iov_len -= bytes;
-			}
-		}
-		y += n;
-	}
-	return 0;
-}
-
-static int write_i420(int fd, const Yuv420Image* img) {
+static int write_i420(OsFile fd, const Yuv420Image* img) {
 	const uint32_t uv_w = (img->width + 1u) / 2u;
 	const uint32_t uv_h = (img->height + 1u) / 2u;
-	if (write_i420_plane(fd, img->y, img->width, img->height, img->stride_y) != 0 ||
-	    write_i420_plane(fd, img->u, uv_w, uv_h, img->stride_uv) != 0 ||
-	    write_i420_plane(fd, img->v, uv_w, uv_h, img->stride_uv) != 0) return -1;
+	if (os_write_rows(fd, img->y, img->width, img->height, img->stride_y) != 0 ||
+	    os_write_rows(fd, img->u, uv_w, uv_h, img->stride_uv) != 0 ||
+	    os_write_rows(fd, img->v, uv_w, uv_h, img->stride_uv) != 0) return -1;
 	return 0;
 }
 
 static int cmd_yuv(const char* in_path, const char* out_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -649,24 +615,24 @@ static int cmd_yuv(const char* in_path, const char* out_path) {
 
 	Yuv420Image img;
 	if (vp8_decode_reconstruct_keyframe_yuv(vp8_payload, &img) != 0) {
-		fmt_write_str(2, "error: VP8 decode/reconstruction failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 decode/reconstruction failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
-	int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		fmt_write_str(2, "error: cannot open output file\n");
+	OsFile fd = os_open_output(out_path);
+	if (fd == OS_INVALID_FILE) {
+		fmt_write_str(OS_STDERR, "error: cannot open output file\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
 	}
 
 	int wrc = write_i420(fd, &img);
-	(void)close(fd);
+	const int close_rc = os_close(fd);
 
-	if (wrc != 0) {
-		fmt_write_str(2, "error: write failed\n");
+	if (wrc != 0 || close_rc != 0) {
+		fmt_write_str(OS_STDERR, "error: write failed\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
@@ -680,14 +646,14 @@ static int cmd_yuv(const char* in_path, const char* out_path) {
 static int cmd_yuvf(const char* in_path, const char* out_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -699,24 +665,24 @@ static int cmd_yuvf(const char* in_path, const char* out_path) {
 
 	Yuv420Image img;
 	if (vp8_decode_reconstruct_keyframe_yuv_filtered(vp8_payload, &img) != 0) {
-		fmt_write_str(2, "error: VP8 decode/reconstruction/loopfilter failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 decode/reconstruction/loopfilter failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
-	int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		fmt_write_str(2, "error: cannot open output file\n");
+	OsFile fd = os_open_output(out_path);
+	if (fd == OS_INVALID_FILE) {
+		fmt_write_str(OS_STDERR, "error: cannot open output file\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
 	}
 
 	int wrc = write_i420(fd, &img);
-	(void)close(fd);
+	const int close_rc = os_close(fd);
 
-	if (wrc != 0) {
-		fmt_write_str(2, "error: write failed\n");
+	if (wrc != 0 || close_rc != 0) {
+		fmt_write_str(OS_STDERR, "error: write failed\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
@@ -730,14 +696,14 @@ static int cmd_yuvf(const char* in_path, const char* out_path) {
 static int cmd_ppm(const char* in_path, const char* out_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -750,24 +716,24 @@ static int cmd_ppm(const char* in_path, const char* out_path) {
 	Yuv420Image img;
 	// Match dwebp default output: filtered reconstruction.
 	if (vp8_decode_reconstruct_keyframe_yuv_filtered(vp8_payload, &img) != 0) {
-		fmt_write_str(2, "error: VP8 decode/reconstruction/loopfilter failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 decode/reconstruction/loopfilter failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
-	int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		fmt_write_str(2, "error: cannot open output file\n");
+	OsFile fd = os_open_output(out_path);
+	if (fd == OS_INVALID_FILE) {
+		fmt_write_str(OS_STDERR, "error: cannot open output file\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
 	}
 
 	int wrc = yuv420_write_ppm_fd(fd, &img);
-	(void)close(fd);
+	const int close_rc = os_close(fd);
 
-	if (wrc != 0) {
-		fmt_write_str(2, "error: PPM write failed\n");
+	if (wrc != 0 || close_rc != 0) {
+		fmt_write_str(OS_STDERR, "error: PPM write failed\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
@@ -779,22 +745,32 @@ static int cmd_ppm(const char* in_path, const char* out_path) {
 }
 
 static int cmd_ppm_stream(const char* in_path, int worker) {
+#ifndef WEBP_HAVE_WORKER
+	if (worker) {
+		fmt_write_str(OS_STDERR, "error: -ppm-worker is not supported on this platform\n");
+		return 2;
+	}
+#endif
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 	WebPContainer c;
 	if (webp_parse_simple_lossy(file, &c) != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
 	ByteSpan vp8_payload = {file.data + c.vp8_chunk_offset, c.vp8_chunk_size};
-	const int rc = worker ? vp8_write_ppm_worker_fd(1, vp8_payload) : vp8_write_ppm_stream_fd(1, vp8_payload);
+	const int rc =
+#ifdef WEBP_HAVE_WORKER
+		worker ? vp8_write_ppm_worker_fd(OS_STDOUT, vp8_payload) :
+#endif
+		vp8_write_ppm_stream_fd(OS_STDOUT, vp8_payload);
 	os_unmap_file(file);
 	if (rc != 0) {
-		fmt_write_str(2, "error: streaming PPM decode or write failed\n");
+		fmt_write_str(OS_STDERR, "error: streaming PPM decode or write failed\n");
 		return 1;
 	}
 	return 0;
@@ -803,14 +779,14 @@ static int cmd_ppm_stream(const char* in_path, int worker) {
 static int cmd_png(const char* in_path, const char* out_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -823,24 +799,24 @@ static int cmd_png(const char* in_path, const char* out_path) {
 	Yuv420Image img;
 	// Match dwebp default output: filtered reconstruction.
 	if (vp8_decode_reconstruct_keyframe_yuv_filtered(vp8_payload, &img) != 0) {
-		fmt_write_str(2, "error: VP8 decode/reconstruction/loopfilter failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 decode/reconstruction/loopfilter failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
-	int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		fmt_write_str(2, "error: cannot open output file\n");
+	OsFile fd = os_open_output(out_path);
+	if (fd == OS_INVALID_FILE) {
+		fmt_write_str(OS_STDERR, "error: cannot open output file\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
 	}
 
 	int wrc = yuv420_write_png_fd(fd, &img);
-	(void)close(fd);
+	const int close_rc = os_close(fd);
 
-	if (wrc != 0) {
-		fmt_write_str(2, "error: PNG write failed\n");
+	if (wrc != 0 || close_rc != 0) {
+		fmt_write_str(OS_STDERR, "error: PNG write failed\n");
 		yuv420_free(&img);
 		os_unmap_file(file);
 		return 1;
@@ -852,24 +828,24 @@ static int cmd_png(const char* in_path, const char* out_path) {
 }
 
 static void print_profile_row(const char* kind, const char* name, uint64_t value) {
-	fmt_write_str(1, kind);
-	fmt_write_str(1, ",");
-	fmt_write_str(1, name);
-	fmt_write_str(1, ",");
-	fmt_write_u64(1, value);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, kind);
+	fmt_write_str(OS_STDOUT, ",");
+	fmt_write_str(OS_STDOUT, name);
+	fmt_write_str(OS_STDOUT, ",");
+	fmt_write_u64(OS_STDOUT, value);
+	fmt_write_nl(OS_STDOUT);
 }
 
 static void print_profile_row_parts(const char* kind, const char* a, const char* b, const char* c, const char* d, uint64_t value) {
-	fmt_write_str(1, kind);
-	fmt_write_str(1, ",");
-	fmt_write_str(1, a);
-	if (b) fmt_write_str(1, b);
-	if (c) fmt_write_str(1, c);
-	if (d) fmt_write_str(1, d);
-	fmt_write_str(1, ",");
-	fmt_write_u64(1, value);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, kind);
+	fmt_write_str(OS_STDOUT, ",");
+	fmt_write_str(OS_STDOUT, a);
+	if (b) fmt_write_str(OS_STDOUT, b);
+	if (c) fmt_write_str(OS_STDOUT, c);
+	if (d) fmt_write_str(OS_STDOUT, d);
+	fmt_write_str(OS_STDOUT, ",");
+	fmt_write_u64(OS_STDOUT, value);
+	fmt_write_nl(OS_STDOUT);
 }
 
 static int cmd_profile_stages(const char* in_path, const char* out_path) {
@@ -879,7 +855,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	file.data = NULL;
 	file.size = 0;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 	uint64_t input_map_ns = os_monotonic_raw_ns() - t0;
@@ -889,7 +865,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	int rc = webp_parse_simple_lossy(file, &c);
 	uint64_t container_parse_ns = os_monotonic_raw_ns() - t0;
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -902,7 +878,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	Vp8KeyFrameHeader kf;
 	t0 = os_monotonic_raw_ns();
 	if (vp8_parse_keyframe_header(vp8_payload, &kf) != 0 || !kf.is_key_frame) {
-		fmt_write_str(2, "error: VP8 key-frame header parse failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 key-frame header parse failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -911,7 +887,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	Vp8DecodedFrame decoded;
 	t0 = os_monotonic_raw_ns();
 	if (vp8_decode_decoded_frame(vp8_payload, &decoded) != 0) {
-		fmt_write_str(2, "error: VP8 macroblock/token decode failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 macroblock/token decode failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -920,7 +896,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	Yuv420Image unfiltered;
 	t0 = os_monotonic_raw_ns();
 	if (vp8_reconstruct_keyframe_yuv(&kf, &decoded, &unfiltered) != 0) {
-		fmt_write_str(2, "error: VP8 reconstruction failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 reconstruction failed\n");
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
 		return 1;
@@ -930,7 +906,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	Yuv420Image filtered;
 	t0 = os_monotonic_raw_ns();
 	if (vp8_reconstruct_keyframe_yuv_filtered(&kf, &decoded, &filtered) != 0) {
-		fmt_write_str(2, "error: VP8 reconstruction/loopfilter failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 reconstruction/loopfilter failed\n");
 		yuv420_free(&unfiltered);
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
@@ -941,10 +917,10 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	yuv420_free(&unfiltered);
 
 	t0 = os_monotonic_raw_ns();
-	int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	OsFile fd = os_open_output(out_path);
 	uint64_t output_open_ns = os_monotonic_raw_ns() - t0;
-	if (fd < 0) {
-		fmt_write_str(2, "error: cannot open output file\n");
+	if (fd == OS_INVALID_FILE) {
+		fmt_write_str(OS_STDERR, "error: cannot open output file\n");
 		yuv420_free(&filtered);
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
@@ -953,15 +929,15 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 
 	Yuv420PpmProfile ppm_profile;
 	if (yuv420_write_ppm_fd_profiled(fd, &filtered, &ppm_profile) != 0) {
-		fmt_write_str(2, "error: PPM write failed\n");
-		(void)close(fd);
+		fmt_write_str(OS_STDERR, "error: PPM write failed\n");
+		(void)os_close(fd);
 		yuv420_free(&filtered);
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
 		return 1;
 	}
 	t0 = os_monotonic_raw_ns();
-	(void)close(fd);
+	(void)os_close(fd);
 	uint64_t output_close_ns = os_monotonic_raw_ns() - t0;
 
 	uint64_t width = filtered.width;
@@ -971,7 +947,7 @@ static int cmd_profile_stages(const char* in_path, const char* out_path) {
 	os_unmap_file(file);
 	uint64_t total_ns = os_monotonic_raw_ns() - total_start;
 
-	fmt_write_str(1, "kind,name,value_ns\n");
+	fmt_write_str(OS_STDOUT, "kind,name,value_ns\n");
 	print_profile_row("meta", "width", width);
 	print_profile_row("meta", "height", height);
 	print_profile_row("stage", "input_map", input_map_ns);
@@ -997,13 +973,13 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 	file.data = NULL;
 	file.size = 0;
 	if (os_map_file_readonly(in_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	if (webp_parse_simple_lossy(file, &c) != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -1014,7 +990,7 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 
 	Vp8KeyFrameHeader kf;
 	if (vp8_parse_keyframe_header(vp8_payload, &kf) != 0 || !kf.is_key_frame) {
-		fmt_write_str(2, "error: VP8 key-frame header parse failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 key-frame header parse failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -1023,7 +999,7 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 	Vp8EntropyProfile entropy_profile;
 	uint64_t t0 = os_monotonic_raw_ns();
 	if (vp8_decode_decoded_frame_profiled(vp8_payload, &decoded, &entropy_profile) != 0) {
-		fmt_write_str(2, "error: VP8 profiled macroblock/token decode failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 profiled macroblock/token decode failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -1034,7 +1010,7 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 	Vp8LoopfilterProfile loopfilter_profile;
 	t0 = os_monotonic_raw_ns();
 	if (vp8_reconstruct_keyframe_yuv_filtered_profiled(&kf, &decoded, &filtered, &recon_profile, &loopfilter_profile) != 0) {
-		fmt_write_str(2, "error: VP8 profiled reconstruction/loopfilter failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 profiled reconstruction/loopfilter failed\n");
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
 		return 1;
@@ -1042,9 +1018,9 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 	uint64_t recon_loopfilter_total_ns = os_monotonic_raw_ns() - t0;
 
 	t0 = os_monotonic_raw_ns();
-	int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		fmt_write_str(2, "error: cannot open output file\n");
+	OsFile fd = os_open_output(out_path);
+	if (fd == OS_INVALID_FILE) {
+		fmt_write_str(OS_STDERR, "error: cannot open output file\n");
 		yuv420_free(&filtered);
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
@@ -1052,14 +1028,14 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 	}
 	Yuv420PpmProfile ppm_profile;
 	if (yuv420_write_ppm_fd_profiled(fd, &filtered, &ppm_profile) != 0) {
-		fmt_write_str(2, "error: PPM write failed\n");
-		(void)close(fd);
+		fmt_write_str(OS_STDERR, "error: PPM write failed\n");
+		(void)os_close(fd);
 		yuv420_free(&filtered);
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
 		return 1;
 	}
-	(void)close(fd);
+	(void)os_close(fd);
 	uint64_t output_total_ns = os_monotonic_raw_ns() - t0;
 
 	uint64_t width = filtered.width;
@@ -1067,7 +1043,7 @@ static int cmd_profile_micro(const char* in_path, const char* out_path) {
 	yuv420_free(&filtered);
 	uint64_t total_ns = os_monotonic_raw_ns() - total_start;
 
-	fmt_write_str(1, "kind,name,value\n");
+	fmt_write_str(OS_STDOUT, "kind,name,value\n");
 	print_profile_row("meta", "width", width);
 	print_profile_row("meta", "height", height);
 	print_profile_row("stage_ns", "entropy_total_wall", entropy_total_ns);
@@ -1187,14 +1163,14 @@ static uint64_t u64_abs_diff_u8(uint8_t a, uint8_t b) { return (a >= b) ? (uint6
 static int cmd_diff_mb(const char* webp_path, const char* oracle_i420_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(webp_path, &file) != 0) {
-		fmt_write_str(2, "error: cannot open/map file\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
 		return 1;
 	}
 
 	WebPContainer c;
 	int rc = webp_parse_simple_lossy(file, &c);
 	if (rc != 0) {
-		fmt_write_str(2, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
+		fmt_write_str(OS_STDERR, "error: not a supported simple lossy WebP (RIFF/WEBP + single VP8 chunk)\n");
 		os_unmap_file(file);
 		return 1;
 	}
@@ -1206,21 +1182,21 @@ static int cmd_diff_mb(const char* webp_path, const char* oracle_i420_path) {
 
 	Vp8KeyFrameHeader kf;
 	if (vp8_parse_keyframe_header(vp8_payload, &kf) != 0 || !kf.is_key_frame) {
-		fmt_write_str(2, "error: VP8 key-frame header parse failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 key-frame header parse failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
 	Vp8DecodedFrame decoded;
 	if (vp8_decode_decoded_frame(vp8_payload, &decoded) != 0) {
-		fmt_write_str(2, "error: VP8 macroblock/token decode failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 macroblock/token decode failed\n");
 		os_unmap_file(file);
 		return 1;
 	}
 
 	Yuv420Image img;
 	if (vp8_reconstruct_keyframe_yuv(&kf, &decoded, &img) != 0) {
-		fmt_write_str(2, "error: VP8 reconstruction failed\n");
+		fmt_write_str(OS_STDERR, "error: VP8 reconstruction failed\n");
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
 		return 1;
@@ -1228,7 +1204,7 @@ static int cmd_diff_mb(const char* webp_path, const char* oracle_i420_path) {
 
 	ByteSpan oracle;
 	if (os_map_file_readonly(oracle_i420_path, &oracle) != 0) {
-		fmt_write_str(2, "error: cannot open/map oracle i420\n");
+		fmt_write_str(OS_STDERR, "error: cannot open/map oracle i420\n");
 		yuv420_free(&img);
 		vp8_decoded_frame_free(&decoded);
 		os_unmap_file(file);
@@ -1240,11 +1216,11 @@ static int cmd_diff_mb(const char* webp_path, const char* oracle_i420_path) {
 	size_t uvsz = (size_t)img.stride_uv * uvh;
 	size_t expected = ysz + 2u * uvsz;
 	if (oracle.size != expected) {
-		fmt_write_str(2, "error: oracle size mismatch (expected ");
-		fmt_write_size(2, expected);
-		fmt_write_str(2, ", got ");
-		fmt_write_size(2, oracle.size);
-		fmt_write_str(2, ")\n");
+		fmt_write_str(OS_STDERR, "error: oracle size mismatch (expected ");
+		fmt_write_size(OS_STDERR, expected);
+		fmt_write_str(OS_STDERR, ", got ");
+		fmt_write_size(OS_STDERR, oracle.size);
+		fmt_write_str(OS_STDERR, ")\n");
 		os_unmap_file(oracle);
 		yuv420_free(&img);
 		vp8_decoded_frame_free(&decoded);
@@ -1313,41 +1289,41 @@ static int cmd_diff_mb(const char* webp_path, const char* oracle_i420_path) {
 		}
 	}
 
-	fmt_write_str(1, "File: ");
-	fmt_write_str(1, webp_path);
-	fmt_write_nl(1);
-	fmt_write_str(1, "Oracle: ");
-	fmt_write_str(1, oracle_i420_path);
-	fmt_write_nl(1);
-	fmt_write_str(1, "Dims: ");
-	fmt_write_u32(1, img.width);
-	fmt_write_str(1, "x");
-	fmt_write_u32(1, img.height);
-	fmt_write_nl(1);
-	fmt_write_str(1, "Segmentation enabled: ");
-	fmt_write_u32(1, decoded.segmentation_enabled);
-	fmt_write_nl(1);
-	fmt_write_str(1, "Total SAD (Y/U/V): ");
-	fmt_write_u64(1, sad_y_all);
-	fmt_write_str(1, " /");
-	fmt_write_u64(1, sad_u_all);
-	fmt_write_str(1, " /");
-	fmt_write_u64(1, sad_v_all);
-	fmt_write_nl(1);
+	fmt_write_str(OS_STDOUT, "File: ");
+	fmt_write_str(OS_STDOUT, webp_path);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "Oracle: ");
+	fmt_write_str(OS_STDOUT, oracle_i420_path);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "Dims: ");
+	fmt_write_u32(OS_STDOUT, img.width);
+	fmt_write_str(OS_STDOUT, "x");
+	fmt_write_u32(OS_STDOUT, img.height);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "Segmentation enabled: ");
+	fmt_write_u32(OS_STDOUT, decoded.segmentation_enabled);
+	fmt_write_nl(OS_STDOUT);
+	fmt_write_str(OS_STDOUT, "Total SAD (Y/U/V): ");
+	fmt_write_u64(OS_STDOUT, sad_y_all);
+	fmt_write_str(OS_STDOUT, " /");
+	fmt_write_u64(OS_STDOUT, sad_u_all);
+	fmt_write_str(OS_STDOUT, " /");
+	fmt_write_u64(OS_STDOUT, sad_v_all);
+	fmt_write_nl(OS_STDOUT);
 
 	for (uint32_t s = 0; s < 4; s++) {
 		if (cnt[s] == 0) continue;
-		fmt_write_str(1, "  seg ");
-		fmt_write_u32(1, s);
-		fmt_write_str(1, ": mbs=");
-		fmt_write_u32(1, cnt[s]);
-		fmt_write_str(1, " sad(Y/U/V)=");
-		fmt_write_u64(1, sad_y[s]);
-		fmt_write_str(1, "/");
-		fmt_write_u64(1, sad_u[s]);
-		fmt_write_str(1, "/");
-		fmt_write_u64(1, sad_v[s]);
-		fmt_write_nl(1);
+		fmt_write_str(OS_STDOUT, "  seg ");
+		fmt_write_u32(OS_STDOUT, s);
+		fmt_write_str(OS_STDOUT, ": mbs=");
+		fmt_write_u32(OS_STDOUT, cnt[s]);
+		fmt_write_str(OS_STDOUT, " sad(Y/U/V)=");
+		fmt_write_u64(OS_STDOUT, sad_y[s]);
+		fmt_write_str(OS_STDOUT, "/");
+		fmt_write_u64(OS_STDOUT, sad_u[s]);
+		fmt_write_str(OS_STDOUT, "/");
+		fmt_write_u64(OS_STDOUT, sad_v[s]);
+		fmt_write_nl(OS_STDOUT);
 	}
 
 	os_unmap_file(oracle);

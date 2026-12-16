@@ -1,6 +1,4 @@
-// Minimal syscall-only glue for Linux x86_64.
-// This file intentionally provides a handful of libc-like symbols (open/read/write/...
-// + malloc/free/etc) so the existing code can link with -nostdlib.
+#define _GNU_SOURCE
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,28 +8,16 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>
+#include <string.h>
+#include <time.h>
+
+#include "../../../arch/x86_64/linux_syscall.h"
 
 // --- errno support (glibc headers typically implement `errno` via __errno_location) ---
 int* __errno_location(void) {
 	static int e;
 	return &e;
 }
-
-// --- raw syscall helpers ---
-static inline long sys_call6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
-	long ret;
-	register long r10 __asm__("r10") = a4;
-	register long r8 __asm__("r8") = a5;
-	register long r9 __asm__("r9") = a6;
-	__asm__ volatile("syscall"
-	                 : "=a"(ret)
-	                 : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
-	                 : "rcx", "r11", "memory");
-	return ret;
-}
-
-static inline long sys_call3(long n, long a1, long a2, long a3) { return sys_call6(n, a1, a2, a3, 0, 0, 0); }
-static inline long sys_call1(long n, long a1) { return sys_call6(n, a1, 0, 0, 0, 0, 0); }
 
 enum {
 	__NR_read = 0,
@@ -47,6 +33,7 @@ enum {
 	__NR_fork = 57,
 	__NR_exit = 60,
 	__NR_wait4 = 61,
+	__NR_clock_gettime = 228,
 	__NR_openat = 257,
 };
 
@@ -189,215 +176,23 @@ int munmap(void* addr, size_t length) {
 	return 0;
 }
 
-// --- tiny libc shims (no external libc) ---
-
-static inline int same_word_alignment(const void* a, const void* b) {
-	return (((uintptr_t)a ^ (uintptr_t)b) & (sizeof(size_t) - 1u)) == 0;
-}
-
-typedef size_t MemWord __attribute__((__may_alias__));
-
-// LTO can lower aggregate operations to these calls after dropping unused symbols.
-#define NOLIBC_MEMOP __attribute__((used))
-
-NOLIBC_MEMOP void* memcpy(void* dst, const void* src, size_t n) {
-	uint8_t* d = (uint8_t*)dst;
-	const uint8_t* s = (const uint8_t*)src;
-
-	if (same_word_alignment(d, s)) {
-		while (n != 0 && ((uintptr_t)d & (sizeof(size_t) - 1u)) != 0) {
-			*d++ = *s++;
-			n--;
-		}
-
-		MemWord* dw = (MemWord*)d;
-		const MemWord* sw = (const MemWord*)s;
-		while (n >= 4u * sizeof(size_t)) {
-			dw[0] = sw[0];
-			dw[1] = sw[1];
-			dw[2] = sw[2];
-			dw[3] = sw[3];
-			dw += 4;
-			sw += 4;
-			n -= 4u * sizeof(size_t);
-		}
-		while (n >= sizeof(size_t)) {
-			*dw++ = *sw++;
-			n -= sizeof(size_t);
-		}
-		d = (uint8_t*)dw;
-		s = (const uint8_t*)sw;
-	}
-
-	while (n != 0) {
-		*d++ = *s++;
-		n--;
-	}
-	return dst;
-}
-
-NOLIBC_MEMOP void* memmove(void* dst, const void* src, size_t n) {
-	uint8_t* d = (uint8_t*)dst;
-	const uint8_t* s = (const uint8_t*)src;
-	if (d == s || n == 0) return dst;
-
-	uintptr_t du = (uintptr_t)d;
-	uintptr_t su = (uintptr_t)s;
-	if (du < su || du - su >= n) return memcpy(dst, src, n);
-
-	d += n;
-	s += n;
-	if (same_word_alignment(d, s)) {
-		while (n != 0 && ((uintptr_t)d & (sizeof(size_t) - 1u)) != 0) {
-			*--d = *--s;
-			n--;
-		}
-
-		MemWord* dw = (MemWord*)d;
-		const MemWord* sw = (const MemWord*)s;
-		while (n >= 4u * sizeof(size_t)) {
-			dw -= 4;
-			sw -= 4;
-			dw[3] = sw[3];
-			dw[2] = sw[2];
-			dw[1] = sw[1];
-			dw[0] = sw[0];
-			n -= 4u * sizeof(size_t);
-		}
-		while (n >= sizeof(size_t)) {
-			*--dw = *--sw;
-			n -= sizeof(size_t);
-		}
-		d = (uint8_t*)dw;
-		s = (const uint8_t*)sw;
-	}
-
-	while (n != 0) {
-		*--d = *--s;
-		n--;
-	}
-	return dst;
-}
-
-// Some system headers may rewrite memcpy/memset to fortified variants at -O.
-void* __memcpy_chk(void* dst, const void* src, size_t n, size_t dstlen) {
-	(void)dstlen;
-	return memcpy(dst, src, n);
-}
-
-NOLIBC_MEMOP void* memset(void* dst, int c, size_t n) {
-	uint8_t* d = (uint8_t*)dst;
-	uint8_t v = (uint8_t)c;
-	while (n != 0 && ((uintptr_t)d & (sizeof(size_t) - 1u)) != 0) {
-		*d++ = v;
-		n--;
-	}
-
-	size_t word = v;
-	word |= word << 8;
-	word |= word << 16;
-	if (sizeof(size_t) == 8) word |= word << 32;
-
-	MemWord* dw = (MemWord*)d;
-	while (n >= 8u * sizeof(size_t)) {
-		dw[0] = word;
-		dw[1] = word;
-		dw[2] = word;
-		dw[3] = word;
-		dw[4] = word;
-		dw[5] = word;
-		dw[6] = word;
-		dw[7] = word;
-		dw += 8;
-		n -= 8u * sizeof(size_t);
-	}
-	while (n >= sizeof(size_t)) {
-		*dw++ = word;
-		n -= sizeof(size_t);
-	}
-	d = (uint8_t*)dw;
-	while (n != 0) {
-		*d++ = v;
-		n--;
-	}
-	return dst;
-}
-
-void* __memset_chk(void* dst, int c, size_t n, size_t dstlen) {
-	(void)dstlen;
-	return memset(dst, c, n);
-}
-
-NOLIBC_MEMOP int memcmp(const void* a, const void* b, size_t n) {
-	const uint8_t* x = (const uint8_t*)a;
-	const uint8_t* y = (const uint8_t*)b;
-	for (size_t i = 0; i < n; i++) {
-		if (x[i] != y[i]) return (int)x[i] - (int)y[i];
+int clock_gettime(clockid_t clock, struct timespec* ts) {
+	long r = sys_call3(__NR_clock_gettime, clock, (long)ts, 0);
+	if (r < 0) {
+		errno = (int)-r;
+		return -1;
 	}
 	return 0;
-}
-
-#undef NOLIBC_MEMOP
-
-size_t strlen(const char* s) {
-	size_t n = 0;
-	while (s && s[n]) n++;
-	return n;
-}
-
-int strcmp(const char* a, const char* b) {
-	while (*a && *a == *b) {
-		a++;
-		b++;
-	}
-	return (int)(unsigned char)*a - (int)(unsigned char)*b;
-}
-
-// Very small strtoul (base 10 only; sufficient for current usage).
-unsigned long strtoul(const char* nptr, char** endptr, int base) {
-	(void)base;
-	const char* p = nptr;
-	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-	unsigned long v = 0;
-	int any = 0;
-	while (*p >= '0' && *p <= '9') {
-		any = 1;
-		unsigned long next = v * 10ul + (unsigned long)(*p - '0');
-		if (next < v) {
-			*__errno_location() = ERANGE;
-			break;
-		}
-		v = next;
-		p++;
-	}
-	if (!any) *__errno_location() = EINVAL;
-	if (endptr) *endptr = (char*)p;
-	return v;
-}
-
-long strtol(const char* nptr, char** endptr, int base) {
-	(void)base;
-	const char* p = nptr;
-	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-	int neg = 0;
-	if (*p == '-' || *p == '+') {
-		neg = (*p == '-');
-		p++;
-	}
-	unsigned long v = strtoul(p, endptr, 10);
-	if (endptr && *endptr == p) *endptr = (char*)nptr;
-	return neg ? -(long)v : (long)v;
-}
-
-char* getenv(const char* name) {
-	(void)name;
-	return NULL;
 }
 
 static size_t align16(size_t n) { return (n + 15u) & ~(size_t)15u; }
 
 void* malloc(size_t size) {
 	if (size == 0) size = 1;
+	if (size > SIZE_MAX - sizeof(size_t) - 15u) {
+		errno = ENOMEM;
+		return NULL;
+	}
 	size_t total = align16(size + sizeof(size_t));
 	void* p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (p == MAP_FAILED) return NULL;

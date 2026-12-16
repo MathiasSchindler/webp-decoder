@@ -41,34 +41,16 @@ NATIVE ?= 1
 PROFILE_RUNS ?= 5
 PROFILE_OUT ?= build/profile/commons-decoder-stage-profile
 
-VP8_DECODER_SHARED_SRC := \
-	src/vp8/vp8_quant.c \
-	src/vp8/vp8_transform.c \
-	src/vp8/vp8_pred.c \
-	src/vp8/vp8_yuv_rgb.c \
-	src/vp8/vp8_yuv_rgb_x86.c
+CODEC_SOURCES := src/sources.txt
+CODEC_SHARED := $(shell awk '$$1 == "shared" { print $$2 }' $(CODEC_SOURCES))
+POSIX_OS := src/platform/posix/os.c
 
 VP8_ENCODER_SHARED_SRC := \
 	src/vp8/vp8_quant.c \
 	src/vp8/vp8_transform.c \
 	src/vp8/vp8_pred.c
 
-SRC := \
-	src/main.c \
-	src/common/os.c \
-	src/common/fmt.c \
-	$(VP8_DECODER_SHARED_SRC) \
-	src/decoder/webp_container.c \
-	src/decoder/vp8_header.c \
-	src/decoder/bool_decoder.c \
-	src/decoder/vp8_frame_header_basic.c \
-	src/decoder/vp8_tree.c \
-	src/decoder/vp8_tokens.c \
-	src/decoder/vp8_recon.c \
-	src/decoder/vp8_loopfilter.c \
-	src/decoder/vp8_loopfilter_x86.c \
-	src/decoder/yuv2rgb_ppm.c \
-	src/decoder/yuv2rgb_png.c
+SRC := $(shell awk '$$1 == "decoder" { print $$2 }' $(CODEC_SOURCES))
 
 CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wpedantic -Werror \
 	-O3 -march=native -flto \
@@ -141,27 +123,12 @@ enc_m09_modeenc: $(ENC_M09_MODEENC_BIN)
 
 enc_m09_bpredenc: $(ENC_M09_BPREDENC_BIN)
 
-ENCODER_SRC := \
-	src/encoder_main.c \
-	src/common/os.c \
-	src/common/fmt.c \
-	$(VP8_ENCODER_SHARED_SRC) \
-	src/encoder/enc_png.c \
-	src/encoder/enc_rgb_to_yuv.c \
-	src/encoder/enc_gamma_tables.c \
-	src/encoder/enc_pad.c \
-	src/encoder/enc_transform.c \
-	src/encoder/enc_quant.c \
-	src/encoder/enc_quality_table.c \
-	src/encoder/enc_vp8_tokens.c \
-	src/encoder/enc_loopfilter.c \
-	src/encoder/enc_recon.c \
-	src/encoder/enc_bool.c \
-	src/encoder/enc_riff.c
+ENCODER_SRC := $(shell awk '$$1 == "encoder" { print $$2 }' $(CODEC_SOURCES))
 
 ENC_PNGDUMP_SRC := \
 	tools/enc_pngdump.c \
-	src/encoder/enc_png.c
+	src/encoder/enc_png.c \
+	$(POSIX_OS)
 
 $(ENC_PNGDUMP_BIN): $(ENC_PNGDUMP_SRC) src/encoder/enc_png.h
 	@mkdir -p $(dir $@)
@@ -169,7 +136,8 @@ $(ENC_PNGDUMP_BIN): $(ENC_PNGDUMP_SRC) src/encoder/enc_png.h
 
 ENC_PNG2PPM_SRC := \
 	tools/enc_png2ppm.c \
-	src/encoder/enc_png.c
+	src/encoder/enc_png.c \
+	$(POSIX_OS)
 
 $(ENC_PNG2PPM_BIN): $(ENC_PNG2PPM_SRC) src/encoder/enc_png.h
 	@mkdir -p $(dir $@)
@@ -190,7 +158,8 @@ $(ENC_QUALITY_METRICS_BIN): $(ENC_QUALITY_METRICS_SRC) \
 
 ENC_WEBPWRAP_SRC := \
 	tools/enc_webpwrap.c \
-	src/encoder/enc_riff.c
+	src/encoder/enc_riff.c \
+	$(POSIX_OS)
 
 $(ENC_WEBPWRAP_BIN): $(ENC_WEBPWRAP_SRC) src/encoder/enc_riff.h
 	@mkdir -p $(dir $@)
@@ -200,7 +169,7 @@ ENC_BOOLSELFTEST_SRC := \
 	tools/enc_boolselftest.c \
 	src/encoder/enc_bool.c \
 	src/decoder/bool_decoder.c \
-	src/common/os.c
+	$(POSIX_OS)
 
 $(ENC_BOOLSELFTEST_BIN): $(ENC_BOOLSELFTEST_SRC) \
 	src/encoder/enc_bool.h \
@@ -212,7 +181,8 @@ ENC_M03_MINIFRAME_SRC := \
 	tools/enc_m03_miniframe.c \
 	src/encoder/enc_riff.c \
 	src/encoder/enc_bool.c \
-	src/encoder/enc_vp8_miniframe.c
+	src/encoder/enc_vp8_miniframe.c \
+	$(POSIX_OS)
 
 $(ENC_M03_MINIFRAME_BIN): $(ENC_M03_MINIFRAME_SRC) \
 	src/encoder/enc_vp8_miniframe.h \
@@ -226,7 +196,8 @@ ENC_M04_MINIFRAME_SRC := \
 	src/encoder/enc_riff.c \
 	src/encoder/enc_bool.c \
 	src/encoder/enc_pad.c \
-	src/encoder/enc_vp8_eob.c
+	src/encoder/enc_vp8_eob.c \
+	$(POSIX_OS)
 
 $(ENC_M04_MINIFRAME_BIN): $(ENC_M04_MINIFRAME_SRC) \
 	src/encoder/enc_vp8_eob.h \
@@ -240,7 +211,8 @@ ENC_M05_YUVDUMP_SRC := \
 	tools/enc_m05_yuvdump.c \
 	src/encoder/enc_png.c \
 	src/encoder/enc_rgb_to_yuv.c \
-	src/encoder/enc_gamma_tables.c
+	src/encoder/enc_gamma_tables.c \
+	$(POSIX_OS)
 
 $(ENC_M05_YUVDUMP_BIN): $(ENC_M05_YUVDUMP_SRC) \
 	src/encoder/enc_png.h \
@@ -254,7 +226,8 @@ ENC_M06_INTRADUMP_SRC := \
 	src/encoder/enc_rgb_to_yuv.c \
 	src/encoder/enc_gamma_tables.c \
 	src/encoder/enc_transform.c \
-	src/encoder/enc_intra_dc.c
+	src/encoder/enc_intra_dc.c \
+	$(POSIX_OS)
 
 $(ENC_M06_INTRADUMP_BIN): $(ENC_M06_INTRADUMP_SRC) \
 	src/encoder/enc_png.h \
@@ -273,7 +246,8 @@ ENC_M07_QUANTDUMP_SRC := \
 	src/encoder/enc_transform.c \
 	src/encoder/enc_intra_dc.c \
 	src/encoder/enc_quant.c \
-	src/encoder/enc_quality_table.c
+	src/encoder/enc_quality_table.c \
+	$(POSIX_OS)
 
 $(ENC_M07_QUANTDUMP_BIN): $(ENC_M07_QUANTDUMP_SRC) \
 	src/encoder/enc_png.h \
@@ -286,7 +260,7 @@ $(ENC_M07_QUANTDUMP_BIN): $(ENC_M07_QUANTDUMP_SRC) \
 
 ENC_M08_TOKENTEST_SRC := \
 	tools/enc_m08_tokentest.c \
-	src/common/os.c \
+	$(POSIX_OS) \
 	$(VP8_ENCODER_SHARED_SRC) \
 	src/decoder/vp8_header.c \
 	src/decoder/bool_decoder.c \
@@ -327,7 +301,8 @@ ENC_M09_DCENC_SRC := \
 	src/encoder/enc_loopfilter.c \
 	src/encoder/enc_recon.c \
 	src/encoder/enc_bool.c \
-	src/encoder/enc_riff.c
+	src/encoder/enc_riff.c \
+	$(POSIX_OS)
 
 $(ENC_M09_DCENC_BIN): $(ENC_M09_DCENC_SRC) \
 	src/encoder/enc_png.h \
@@ -353,7 +328,8 @@ ENC_M09_MODEENC_SRC := \
 	src/encoder/enc_loopfilter.c \
 	src/encoder/enc_recon.c \
 	src/encoder/enc_bool.c \
-	src/encoder/enc_riff.c
+	src/encoder/enc_riff.c \
+	$(POSIX_OS)
 
 $(ENC_M09_MODEENC_BIN): $(ENC_M09_MODEENC_SRC) \
 	src/encoder/enc_png.h \
@@ -379,7 +355,8 @@ ENC_M09_BPREDENC_SRC := \
 	src/encoder/enc_loopfilter.c \
 	src/encoder/enc_recon.c \
 	src/encoder/enc_bool.c \
-	src/encoder/enc_riff.c
+	src/encoder/enc_riff.c \
+	$(POSIX_OS)
 
 $(ENC_M09_BPREDENC_BIN): $(ENC_M09_BPREDENC_SRC) \
 	src/encoder/enc_png.h \
@@ -391,11 +368,12 @@ $(ENC_M09_BPREDENC_BIN): $(ENC_M09_BPREDENC_SRC) \
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -o $@ $(ENC_M09_BPREDENC_SRC)
 
-NOLIBC_DECODER_SRC := $(SRC) \
-	src/nolibc/syscall_glue.c
-
-NOLIBC_ENCODER_SRC := $(ENCODER_SRC) \
-	src/nolibc/syscall_glue.c
+NOLIBC_SHARED := $(CODEC_SHARED) $(POSIX_OS) src/platform/nolibc.c \
+	src/platform/linux/x86_64/syscall_glue.c src/platform/linux/x86_64/start.S
+NOLIBC_DECODER_SRC := $(SRC) $(NOLIBC_SHARED) src/platform/linux/worker.c \
+	src/arch/x86_64/vp8_loopfilter_x86.c src/arch/x86_64/vp8_yuv_rgb_x86.c
+NOLIBC_ENCODER_SRC := $(ENCODER_SRC) $(NOLIBC_SHARED)
+CODEC_HEADERS := $(wildcard src/*/*.h src/arch/x86_64/*.h)
 
 NOLIBC_LTO := -flto
 
@@ -418,13 +396,13 @@ NOLIBC_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror \
 NOLIBC_LDFLAGS := -nostdlib -static \
 	-Wl,-e,_start -Wl,--gc-sections -Wl,--build-id=none -s
 
-$(BIN): $(NOLIBC_DECODER_SRC) src/nolibc/start.S
+$(BIN): $(NOLIBC_DECODER_SRC) $(CODEC_HEADERS) $(CODEC_SOURCES) Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(NOLIBC_CFLAGS) $(NOLIBC_DECODER_OPT_FLAGS) -o $@ $(NOLIBC_DECODER_SRC) src/nolibc/start.S $(NOLIBC_LDFLAGS) -lgcc
+	$(CC) $(NOLIBC_CFLAGS) -DWEBP_HAVE_WORKER $(NOLIBC_DECODER_OPT_FLAGS) -o $@ $(NOLIBC_DECODER_SRC) $(NOLIBC_LDFLAGS) -lgcc
 
-$(ENCODER): $(NOLIBC_ENCODER_SRC) src/nolibc/start.S
+$(ENCODER): $(NOLIBC_ENCODER_SRC) $(CODEC_HEADERS) $(CODEC_SOURCES) Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(NOLIBC_CFLAGS) $(NOLIBC_ENCODER_OPT_FLAGS) -o $@ $(NOLIBC_ENCODER_SRC) src/nolibc/start.S $(NOLIBC_LDFLAGS) -lgcc
+	$(CC) $(NOLIBC_CFLAGS) $(NOLIBC_ENCODER_OPT_FLAGS) -o $@ $(NOLIBC_ENCODER_SRC) $(NOLIBC_LDFLAGS) -lgcc
 
 clean:
 	rm -rf $(BUILD_DIR) decoder encoder decoder_nolibc encoder_nolibc

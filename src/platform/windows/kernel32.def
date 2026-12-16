@@ -1,0 +1,22 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+ CloseHandle
+ CreateFileMappingW
+ CreateFileW
+ ExitProcess
+ GetCommandLineW
+ GetFileSizeEx
+ GetLastError
+ GetProcessHeap
+ GetStdHandle
+ HeapAlloc
+ HeapFree
+ HeapReAlloc
+ LocalFree
+ MapViewOfFile
+ MultiByteToWideChar
+ QueryPerformanceCounter
+ QueryPerformanceFrequency
+ UnmapViewOfFile
+ WideCharToMultiByte
+ WriteFile
