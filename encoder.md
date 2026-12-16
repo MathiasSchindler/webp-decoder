@@ -8,6 +8,37 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## December 2026: match RDO reconstruction to the bitstream
+
+The RDO quantizer scaling flags bias coefficient selection. The VP8 frame
+still signals the ordinary quantizers, so distortion scoring and prediction
+references must use those same quantizers for reconstruction. The old loop
+also used the scaled steps for reconstruction, including the default 130%
+chroma AC step. This change keeps the coefficient selection settings and
+the frame signaling unchanged.
+
+On Windows ARM64, we swept `-q 30, 50, 70, 85, 95` on the nine prepared
+Commons PNGs (`320`, `896`, and `1920` long edges). The reference was
+`cwebp` 1.6.0 at method 4; all output was decoded with the same `dwebp`.
+We averaged the change in bytes at matched luma SSIM, interpolating log
+file size over each pair of curves' overlapping quality range.
+
+| Comparison | Mean change in bytes at matched SSIM |
+|---|---:|
+| Old encoder vs `cwebp` | +30.1% |
+| Corrected encoder vs `cwebp` | +28.1% |
+| Corrected encoder vs old encoder | -1.0% |
+
+Most of the gain came from the `1920`-pixel pastel chalk image (-7.1%);
+the other eight changes ranged from -1.8% to +0.13%. On the six `320`- and
+`896`-pixel inputs, RGB PSNR improved by **1.18 dB on average at matched
+file size** (all six improved). It still trailed `cwebp` by 1.19 dB on that
+subset. These PSNR comparisons interpolate over common log-size intervals
+without extrapolation. The two red/green gradient fixtures also improved
+on Butteraugli without changing file size.
+
+## Historical baseline and tuning
+
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):
 
 ```

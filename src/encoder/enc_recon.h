@@ -42,8 +42,8 @@ typedef struct {
 	// AC coefficients with |v| < (ac_deadzone_pct/100)*step are quantized to 0.
 	// If 0, an internal default is used.
 	uint32_t ac_deadzone_pct;
-	// Optional quant step scaling (percentage). If 0, treated as 100.
-	// Increasing a step size generally reduces bitrate at some quality loss.
+	// Optional coefficient selection step scaling (percentage; 0 means 100).
+	// It does not change the signaled quantizers or the reconstruction steps.
 	uint32_t qscale_y_dc_pct;
 	uint32_t qscale_y_ac_pct;
 	uint32_t qscale_uv_dc_pct;

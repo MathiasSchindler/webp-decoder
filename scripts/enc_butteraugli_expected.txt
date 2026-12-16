@@ -12,7 +12,7 @@ images/synthetic/tiny/png-in/dsplit_16x16_017_034_051_254_253_252.png  bytes=106
 images/synthetic/tiny/png-in/dsplit_16x16_255_000_000_000_255_000.png  bytes=148 butteraugli=13.830103
 images/synthetic/tiny/png-in/hgrad_16x16_000_000_000_255_255_255.png  bytes=56 butteraugli=1.117813
 images/synthetic/tiny/png-in/hgrad_16x16_000_000_255_255_255_000.png  bytes=84 butteraugli=4.941595
-images/synthetic/tiny/png-in/hgrad_16x16_255_000_000_000_255_000.png  bytes=88 butteraugli=6.999860
+images/synthetic/tiny/png-in/hgrad_16x16_255_000_000_000_255_000.png  bytes=88 butteraugli=6.704720
 images/synthetic/tiny/png-in/hsplit_16x16_000_000_000_255_255_255.png  bytes=50 butteraugli=0.363435
 images/synthetic/tiny/png-in/hsplit_16x16_000_000_255_255_255_000.png  bytes=70 butteraugli=3.176643
 images/synthetic/tiny/png-in/hsplit_16x16_017_034_051_254_253_252.png  bytes=56 butteraugli=0.896592
@@ -23,7 +23,7 @@ images/synthetic/tiny/png-in/solid_rgb_16x16_017_034_051.png  bytes=56 butteraug
 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png  bytes=76 butteraugli=0.832992
 images/synthetic/tiny/png-in/vgrad_16x16_000_000_000_255_255_255.png  bytes=56 butteraugli=1.795581
 images/synthetic/tiny/png-in/vgrad_16x16_000_000_255_255_255_000.png  bytes=82 butteraugli=3.890659
-images/synthetic/tiny/png-in/vgrad_16x16_255_000_000_000_255_000.png  bytes=92 butteraugli=7.113884
+images/synthetic/tiny/png-in/vgrad_16x16_255_000_000_000_255_000.png  bytes=92 butteraugli=6.800709
 images/synthetic/tiny/png-in/vsplit_16x16_000_000_000_255_255_255.png  bytes=50 butteraugli=0.363407
 images/synthetic/tiny/png-in/vsplit_16x16_000_000_255_255_255_000.png  bytes=70 butteraugli=3.176630
 images/synthetic/tiny/png-in/vsplit_16x16_017_034_051_254_253_252.png  bytes=56 butteraugli=0.809415

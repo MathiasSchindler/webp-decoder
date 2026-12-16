@@ -1716,6 +1716,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	enc_vp8_quant_factors_from_qindex(qindex, 0, 0, 0, 0, 0, &qf);
 	*qindex_out = (uint8_t)qf.qindex;
 
+	EncVp8QuantFactors quant = qf;
 	uint32_t lambda_mul = 1;
 	uint32_t lambda_div = 1;
 	int rate_mode = 0;
@@ -1724,10 +1725,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	int use_entropy_signal = 0;
 	int quant_mode = 0;
 	uint32_t ac_deadzone_pct = 0;
-	uint32_t qscale_y_dc_pct = 100;
-	uint32_t qscale_y_ac_pct = 100;
-	uint32_t qscale_uv_dc_pct = 100;
-	uint32_t qscale_uv_ac_pct = 100;
 	uint32_t satd_prune_k = 0;
 	const uint32_t satd_prune_min_qindex = 12;
 	if (tuning) {
@@ -1739,18 +1736,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 		use_entropy_signal = (tuning->signal_mode == 1);
 		quant_mode = (tuning->quant_mode == 1) ? 1 : 0;
 		ac_deadzone_pct = tuning->ac_deadzone_pct;
-		qscale_y_dc_pct = tuning->qscale_y_dc_pct ? tuning->qscale_y_dc_pct : 100;
-		qscale_y_ac_pct = tuning->qscale_y_ac_pct ? tuning->qscale_y_ac_pct : 100;
-		qscale_uv_dc_pct = tuning->qscale_uv_dc_pct ? tuning->qscale_uv_dc_pct : 100;
-		qscale_uv_ac_pct = tuning->qscale_uv_ac_pct ? tuning->qscale_uv_ac_pct : 100;
 		satd_prune_k = tuning->satd_prune_k;
-		// Apply optional quant step scaling (Experiment 2).
-		qf.y1_dc = rdo_scale_step_pct(qf.y1_dc, qscale_y_dc_pct);
-		qf.y2_dc = rdo_scale_step_pct(qf.y2_dc, qscale_y_dc_pct);
-		qf.y1_ac = rdo_scale_step_pct(qf.y1_ac, qscale_y_ac_pct);
-		qf.y2_ac = rdo_scale_step_pct(qf.y2_ac, qscale_y_ac_pct);
-		qf.uv_dc = rdo_scale_step_pct(qf.uv_dc, qscale_uv_dc_pct);
-		qf.uv_ac = rdo_scale_step_pct(qf.uv_ac, qscale_uv_ac_pct);
+		// Bias coefficient selection only; reconstruction must match the frame's quantizers.
+		quant.y1_dc = rdo_scale_step_pct(qf.y1_dc, tuning->qscale_y_dc_pct);
+		quant.y2_dc = rdo_scale_step_pct(qf.y2_dc, tuning->qscale_y_dc_pct);
+		quant.y1_ac = rdo_scale_step_pct(qf.y1_ac, tuning->qscale_y_ac_pct);
+		quant.y2_ac = rdo_scale_step_pct(qf.y2_ac, tuning->qscale_y_ac_pct);
+		quant.uv_dc = rdo_scale_step_pct(qf.uv_dc, tuning->qscale_uv_dc_pct);
+		quant.uv_ac = rdo_scale_step_pct(qf.uv_ac, tuning->qscale_uv_ac_pct);
 	}
 
 	const uint32_t uv_w = (w + 1u) >> 1;
@@ -1840,7 +1833,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					fill4x4_clamped(src4, yuv->u, yuv->uv_stride, uv_w, uv_h, ux0 + bx, uy0 + by);
 					pred8_fill4x4(pred4, pred_u_tmp, bx, by);
 					enc_vp8_ftransform4x4(src4, 4, pred4, 4, ublk_tmp[n]);
-					rdo_quantize4x4_inplace(ublk_tmp[n], qf.uv_dc, qf.uv_ac, quant_mode, ac_deadzone_pct);
+					rdo_quantize4x4_inplace(ublk_tmp[n], quant.uv_dc, quant.uv_ac, quant_mode, ac_deadzone_pct);
 					refine_dc_quant4x4(ublk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4);
 					if (use_entropy_rate && !use_dry_run_rate) {
 						uint8_t has = 0;
@@ -1878,7 +1871,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					fill4x4_clamped(src4, yuv->v, yuv->uv_stride, uv_w, uv_h, ux0 + bx, uy0 + by);
 					pred8_fill4x4(pred4, pred_v_tmp, bx, by);
 					enc_vp8_ftransform4x4(src4, 4, pred4, 4, vblk_tmp[n]);
-					rdo_quantize4x4_inplace(vblk_tmp[n], qf.uv_dc, qf.uv_ac, quant_mode, ac_deadzone_pct);
+					rdo_quantize4x4_inplace(vblk_tmp[n], quant.uv_dc, quant.uv_ac, quant_mode, ac_deadzone_pct);
 					refine_dc_quant4x4(vblk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4);
 					if (use_entropy_rate && !use_dry_run_rate) {
 						uint8_t has = 0;
@@ -2060,7 +2053,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						bpred4x4(pred4, &A8[1], L4, mode);
 						int16_t coeff[16];
 						enc_vp8_ftransform4x4(src4, 4, pred4, 4, coeff);
-						rdo_quantize4x4_inplace(coeff, qf.y1_dc, qf.y1_ac, quant_mode, ac_deadzone_pct);
+						rdo_quantize4x4_inplace(coeff, quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct);
 						refine_dc_quant4x4(coeff, qf.y1_dc, qf.y1_ac, src4, pred4);
 						uint32_t rate = 0;
 						uint8_t has = 0;
@@ -2188,10 +2181,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				// Quantize Y2 and Y blocks.
 				int16_t y2q[16];
 				for (int i = 0; i < 16; ++i) y2q[i] = y2[i];
-				rdo_quantize4x4_inplace(y2q, qf.y2_dc, qf.y2_ac, 0, 0);
+				rdo_quantize4x4_inplace(y2q, quant.y2_dc, quant.y2_ac, 0, 0);
 				for (int i = 0; i < 16; ++i) y2[i] = y2q[i];
 				for (int n = 0; n < 16; ++n) {
-					rdo_quantize4x4_inplace(tmp[n], qf.y1_dc, qf.y1_ac, quant_mode, ac_deadzone_pct);
+					rdo_quantize4x4_inplace(tmp[n], quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct);
 				}
 
 				// Rate term.
