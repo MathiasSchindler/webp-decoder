@@ -62,13 +62,12 @@ int yuv420_write_ppm_fd_profiled(int fd, const Yuv420Image* img, Yuv420PpmProfil
 	if (profile) profile->header_write_ns += os_monotonic_raw_ns() - t0;
 #endif
 
-	uint8_t* rows = (uint8_t*)malloc((size_t)row_bytes * 2u);
+	const uint32_t batch_rows = img->height < 16u ? ((img->height + 1u) & ~1u) : 16u;
+	uint8_t* rows = (uint8_t*)malloc((size_t)row_bytes * batch_rows);
 	if (!rows) {
 		errno = ENOMEM;
 		return -1;
 	}
-	uint8_t* top_row = rows;
-	uint8_t* bottom_row = rows + row_bytes;
 
 	const uint32_t cw = (img->width + 1u) >> 1;
 	const uint32_t ch = (img->height + 1u) >> 1;
@@ -80,10 +79,10 @@ int yuv420_write_ppm_fd_profiled(int fd, const Yuv420Image* img, Yuv420PpmProfil
 		const uint8_t* u0 = img->u;
 		const uint8_t* v0 = img->v;
 		t0 = profile ? os_monotonic_raw_ns() : 0;
-		upsample_rgb_line_pair(y0, NULL, u0, v0, u0, v0, top_row, NULL, img->width);
+		upsample_rgb_line_pair(y0, NULL, u0, v0, u0, v0, rows, NULL, img->width);
 		if (profile) profile->yuv_to_rgb_ns += os_monotonic_raw_ns() - t0;
 		t0 = profile ? os_monotonic_raw_ns() : 0;
-		if (os_write_all(fd, top_row, row_bytes) != 0) {
+		if (os_write_all(fd, rows, row_bytes) != 0) {
 			free(rows);
 			return -1;
 		}
@@ -91,6 +90,7 @@ int yuv420_write_ppm_fd_profiled(int fd, const Yuv420Image* img, Yuv420PpmProfil
 	}
 
 	// Process pairs of rows (1,2), (3,4), ... like libwebp's fancy upsampler.
+	uint32_t pending = 0;
 	for (uint32_t y = 1; y < img->height; y += 2u) {
 		const uint8_t* top_y = img->y + (size_t)y * img->stride_y;
 		const uint8_t* bottom_y = (y + 1u < img->height) ? (img->y + (size_t)(y + 1u) * img->stride_y) : NULL;
@@ -102,16 +102,17 @@ int yuv420_write_ppm_fd_profiled(int fd, const Yuv420Image* img, Yuv420PpmProfil
 		const uint8_t* cur_u = img->u + (size_t)cur_cy * img->stride_uv;
 		const uint8_t* cur_v = img->v + (size_t)cur_cy * img->stride_uv;
 
+		uint8_t* top_row = rows + (size_t)pending * row_bytes;
 		t0 = profile ? os_monotonic_raw_ns() : 0;
-		upsample_rgb_line_pair(top_y, bottom_y, top_u, top_v, cur_u, cur_v, top_row, bottom_row, img->width);
+		upsample_rgb_line_pair(top_y, bottom_y, top_u, top_v, cur_u, cur_v, top_row, top_row + row_bytes, img->width);
 		if (profile) profile->yuv_to_rgb_ns += os_monotonic_raw_ns() - t0;
-		t0 = profile ? os_monotonic_raw_ns() : 0;
-		if (bottom_y != NULL) {
-			if (os_write_all(fd, top_row, (size_t)row_bytes * 2u) != 0) goto write_error;
-		} else {
-			if (os_write_all(fd, top_row, row_bytes) != 0) goto write_error;
+		pending += bottom_y ? 2u : 1u;
+		if (pending == batch_rows || y + 2u >= img->height) {
+			t0 = profile ? os_monotonic_raw_ns() : 0;
+			if (os_write_all(fd, rows, (size_t)pending * row_bytes) != 0) goto write_error;
+			if (profile) profile->pixel_write_ns += os_monotonic_raw_ns() - t0;
+			pending = 0;
 		}
-		if (profile) profile->pixel_write_ns += os_monotonic_raw_ns() - t0;
 	}
 
 	free(rows);

@@ -152,6 +152,35 @@ libwebp comparisons use a generated helper linked against system libwebp rather
 than local `../../libwebp/dwebp`; `-info` includes coefficient stats and is not
 a pure header-only decode.
 
+### December 2026 decoder tuning
+
+The decoder now reads VP8 bits in batches, predicts directly into the
+reconstruction planes, and keeps padded strides through output. I420 uses
+vectored writes to omit row padding without a frame copy. The pass also
+reduces loopfilter threshold work, batches PPM rows, vectorizes PNG Adler-32
+when SSSE3 is available, and speeds up hashing zero coefficients in `-info`.
+The default runtime remains syscall-only.
+
+On a Ryzen 9 7900 with GCC 15.2 (`-O3 -march=native`), these were the median
+wall times over five alternating, warmed runs pinned to one logical CPU.
+The benchmark used 28 Commons photos (378.03 MP) with output sent to
+`/dev/null`; the baseline was `676abe6`.
+
+| Mode | Baseline | Tuned | Time saved |
+| --- | ---: | ---: | ---: |
+| `-info` | 2.471 s | 1.347 s | 45.5% |
+| `-yuv` | 1.580 s | 1.265 s | 19.9% |
+| `-yuvf` | 1.906 s | 1.569 s | 17.7% |
+| `-ppm` | 2.136 s | 1.796 s | 15.9% |
+| `-png` | 2.479 s | 2.022 s | 18.4% |
+
+In separate matched PPM runs, the tuned CLI took 1.790 s versus 1.694 s
+for a system libwebp 1.5.0 helper on the Commons photos. On 438 smaller
+files (38.89 MP), it took 0.425 s versus 0.505 s, including process startup.
+The normal and `NATIVE=0` builds matched the baseline byte-for-byte in all
+five modes on these corpora and seven generated boundary-size images.
+All PPM outputs also matched the libwebp helper.
+
 ## Usage
 
 ```sh

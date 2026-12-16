@@ -19,27 +19,17 @@ static inline __m128i clamp_i8range_epi16_sse2(__m128i v) {
 	return _mm_max_epi16(v, _mm_set1_epi16(-128));
 }
 
-static inline __m128i simple_threshold_mask_sse2(__m128i p1, __m128i p0, __m128i q0, __m128i q1, int filter_limit) {
-	const __m128i zero = _mm_setzero_si128();
-	const __m128i limit = _mm_set1_epi16((short)filter_limit);
-	const __m128i all = _mm_cmpeq_epi8(zero, zero);
-	const __m128i d0 = absdiff_u8_sse2(p0, q0);
-	const __m128i d1 = absdiff_u8_sse2(p1, q1);
-
-	const __m128i d0_lo = _mm_unpacklo_epi8(d0, zero);
-	const __m128i d0_hi = _mm_unpackhi_epi8(d0, zero);
-	const __m128i d1_lo = _mm_unpacklo_epi8(d1, zero);
-	const __m128i d1_hi = _mm_unpackhi_epi8(d1, zero);
-	const __m128i sum_lo = _mm_add_epi16(_mm_slli_epi16(d0_lo, 1), _mm_srli_epi16(d1_lo, 1));
-	const __m128i sum_hi = _mm_add_epi16(_mm_slli_epi16(d0_hi, 1), _mm_srli_epi16(d1_hi, 1));
-	const __m128i pass_lo = _mm_andnot_si128(_mm_cmpgt_epi16(sum_lo, limit), all);
-	const __m128i pass_hi = _mm_andnot_si128(_mm_cmpgt_epi16(sum_hi, limit), all);
-	return _mm_packs_epi16(pass_lo, pass_hi);
-}
-
 static inline __m128i le_u8_mask_sse2(__m128i v, int limit) {
 	const __m128i over = _mm_subs_epu8(v, _mm_set1_epi8((char)limit));
 	return _mm_cmpeq_epi8(over, _mm_setzero_si128());
+}
+
+static inline __m128i simple_threshold_mask_sse2(__m128i p1, __m128i p0, __m128i q0, __m128i q1, int filter_limit) {
+	const __m128i d0 = absdiff_u8_sse2(p0, q0);
+	const __m128i d1 = absdiff_u8_sse2(p1, q1);
+	const __m128i half_d1 = _mm_and_si128(_mm_srli_epi16(d1, 1), _mm_set1_epi8(127));
+	// VP8 limits are at most 2 * (63 + 2) + 63, so saturation cannot turn a failure into a pass.
+	return le_u8_mask_sse2(_mm_adds_epu8(_mm_adds_epu8(d0, d0), half_d1), filter_limit);
 }
 
 static inline __m128i normal_threshold_mask_sse2(__m128i p3,
@@ -52,21 +42,18 @@ static inline __m128i normal_threshold_mask_sse2(__m128i p3,
                                                  __m128i q3,
                                                  int edge_limit,
                                                  int interior_limit) {
-	__m128i mask = simple_threshold_mask_sse2(p1, p0, q0, q1, 2 * edge_limit + interior_limit);
-	mask = _mm_and_si128(mask, le_u8_mask_sse2(absdiff_u8_sse2(p3, p2), interior_limit));
-	mask = _mm_and_si128(mask, le_u8_mask_sse2(absdiff_u8_sse2(p2, p1), interior_limit));
-	mask = _mm_and_si128(mask, le_u8_mask_sse2(absdiff_u8_sse2(p1, p0), interior_limit));
-	mask = _mm_and_si128(mask, le_u8_mask_sse2(absdiff_u8_sse2(q3, q2), interior_limit));
-	mask = _mm_and_si128(mask, le_u8_mask_sse2(absdiff_u8_sse2(q2, q1), interior_limit));
-	mask = _mm_and_si128(mask, le_u8_mask_sse2(absdiff_u8_sse2(q1, q0), interior_limit));
-	return mask;
+	__m128i p = _mm_max_epu8(absdiff_u8_sse2(p3, p2), absdiff_u8_sse2(p2, p1));
+	__m128i q = _mm_max_epu8(absdiff_u8_sse2(q3, q2), absdiff_u8_sse2(q2, q1));
+	p = _mm_max_epu8(p, absdiff_u8_sse2(p1, p0));
+	q = _mm_max_epu8(q, absdiff_u8_sse2(q1, q0));
+	__m128i interior = le_u8_mask_sse2(_mm_max_epu8(p, q), interior_limit);
+	return _mm_and_si128(interior, simple_threshold_mask_sse2(p1, p0, q0, q1, 2 * edge_limit + interior_limit));
 }
 
 static inline __m128i hev_mask_sse2(__m128i p1, __m128i p0, __m128i q0, __m128i q1, int hev_threshold) {
-	const __m128i p_ok = le_u8_mask_sse2(absdiff_u8_sse2(p1, p0), hev_threshold);
-	const __m128i q_ok = le_u8_mask_sse2(absdiff_u8_sse2(q1, q0), hev_threshold);
-	const __m128i all = _mm_cmpeq_epi8(p_ok, p_ok);
-	return _mm_andnot_si128(_mm_and_si128(p_ok, q_ok), all);
+	const __m128i max_diff = _mm_max_epu8(absdiff_u8_sse2(p1, p0), absdiff_u8_sse2(q1, q0));
+	const __m128i ok = le_u8_mask_sse2(max_diff, hev_threshold);
+	return _mm_andnot_si128(ok, _mm_cmpeq_epi8(ok, ok));
 }
 
 static inline __m128i select_u8_sse2(__m128i on_mask, __m128i on_value, __m128i off_value) {

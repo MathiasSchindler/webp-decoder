@@ -118,14 +118,8 @@ static inline int coeffs_have_nonzero_ac(const int16_t* coeffs) {
 #endif
 }
 
-static CoeffClass coeffs_classify(const int16_t* coeffs, int first) {
-	if (first == 1) {
-		return coeffs_have_nonzero_ac(coeffs) ? COEFFS_HAS_AC : (coeffs[0] == 0 ? COEFFS_ZERO : COEFFS_DC_ONLY);
-	}
-	for (int i = first; i < 16; i++) {
-		if (coeffs[i] != 0) return COEFFS_HAS_AC;
-	}
-	return (first == 0 || coeffs[0] == 0) ? COEFFS_ZERO : COEFFS_DC_ONLY;
+static inline CoeffClass coeffs_classify(const int16_t* coeffs) {
+	return coeffs_have_nonzero_ac(coeffs) ? COEFFS_HAS_AC : (coeffs[0] == 0 ? COEFFS_ZERO : COEFFS_DC_ONLY);
 }
 
 #if VP8_RECON_SSE2
@@ -148,81 +142,61 @@ static void dequant_block4_with_dc_sse2(int16_t dc, const int16_t* coeffs, int a
 }
 #endif
 
-static void copy_block4(uint8_t* dst, uint32_t dst_stride, const uint8_t* pred, uint32_t pred_stride) {
-	if (dst == pred && dst_stride == pred_stride) return;
-	for (uint32_t rr = 0; rr < 4; rr++) {
-		const uint8_t* s = pred + (size_t)rr * pred_stride;
-		uint8_t* d = dst + (size_t)rr * dst_stride;
-		d[0] = s[0];
-		d[1] = s[1];
-		d[2] = s[2];
-		d[3] = s[3];
-	}
-}
-
-static void add_block4_constant(uint8_t* dst, uint32_t dst_stride, const uint8_t* pred, uint32_t pred_stride,
-                                int delta) {
+static void add_block4_constant(uint8_t* dst, uint32_t stride, int delta) {
 #if VP8_RECON_SSE2
 	const __m128i zero = _mm_setzero_si128();
 	const __m128i d = _mm_set1_epi16((int16_t)delta);
 	for (uint32_t rr = 0; rr < 4; rr++) {
-		__m128i p = _mm_cvtsi32_si128((int)load_u32le(pred + (size_t)rr * pred_stride));
+		uint8_t* row = dst + (size_t)rr * stride;
+		__m128i p = _mm_cvtsi32_si128((int)load_u32le(row));
 		p = _mm_unpacklo_epi8(p, zero);
 		p = _mm_adds_epi16(p, d);
 		p = _mm_packus_epi16(p, zero);
-		store_u32le(dst + (size_t)rr * dst_stride, (uint32_t)_mm_cvtsi128_si32(p));
+		store_u32le(row, (uint32_t)_mm_cvtsi128_si32(p));
 	}
 	return;
 #endif
 	for (uint32_t rr = 0; rr < 4; rr++) {
 		for (uint32_t cc = 0; cc < 4; cc++) {
-			dst[(size_t)rr * dst_stride + cc] = clamp255_i32((int32_t)pred[(size_t)rr * pred_stride + cc] + delta);
+			uint8_t* p = dst + (size_t)rr * stride + cc;
+			*p = clamp255_i32((int32_t)*p + delta);
 		}
 	}
 }
 
-static void add_block4_residue(uint8_t* dst, uint32_t dst_stride, const uint8_t* pred, uint32_t pred_stride,
-                               const int16_t res[16]) {
+static void add_block4_residue(uint8_t* dst, uint32_t stride, const int16_t res[16]) {
 #if VP8_RECON_SSE2
 	const __m128i zero = _mm_setzero_si128();
 	for (uint32_t rr = 0; rr < 4; rr++) {
-		__m128i p = _mm_cvtsi32_si128((int)load_u32le(pred + (size_t)rr * pred_stride));
+		uint8_t* row = dst + (size_t)rr * stride;
+		__m128i p = _mm_cvtsi32_si128((int)load_u32le(row));
 		__m128i r = _mm_loadl_epi64((const __m128i*)(const void*)(res + (size_t)rr * 4u));
 		p = _mm_unpacklo_epi8(p, zero);
 		p = _mm_adds_epi16(p, r);
 		p = _mm_packus_epi16(p, zero);
-		store_u32le(dst + (size_t)rr * dst_stride, (uint32_t)_mm_cvtsi128_si32(p));
+		store_u32le(row, (uint32_t)_mm_cvtsi128_si32(p));
 	}
 	return;
 #endif
 	for (uint32_t rr = 0; rr < 4; rr++) {
 		for (uint32_t cc = 0; cc < 4; cc++) {
-			dst[(size_t)rr * dst_stride + cc] =
-			    clamp255_i32((int32_t)pred[(size_t)rr * pred_stride + cc] + (int32_t)res[(int)rr * 4 + (int)cc]);
+			uint8_t* p = dst + (size_t)rr * stride + cc;
+			*p = clamp255_i32((int32_t)*p + (int32_t)res[rr * 4u + cc]);
 		}
 	}
 }
 
-static void reconstruct_block4(uint8_t* dst, uint32_t dst_stride, const uint8_t* pred, uint32_t pred_stride,
-                               const int16_t* coeffs, int dc_factor, int ac_factor, Vp8ReconProfile* profile,
+static void reconstruct_block4(uint8_t* dst, uint32_t stride, const int16_t* coeffs,
+                               int dc_factor, int ac_factor, Vp8ReconProfile* profile,
                                uint32_t plane) {
-	CoeffClass cc = coeffs_classify(coeffs, 1);
+	CoeffClass cc = coeffs_classify(coeffs);
 	if (profile && plane < 4u) profile->block_class[plane][(int)cc]++;
-	if (cc == COEFFS_ZERO && coeffs[0] == 0) {
-		uint64_t t0 = profile ? os_monotonic_raw_ns() : 0;
-		copy_block4(dst, dst_stride, pred, pred_stride);
-		if (profile) {
-			profile->copy_block_ns += os_monotonic_raw_ns() - t0;
-			profile->copy_block_calls++;
-			profile->idct_ns[COEFFS_ZERO] += os_monotonic_raw_ns() - t0;
-		}
-		return;
-	}
+	if (cc == COEFFS_ZERO) return;
 
 	if (cc != COEFFS_HAS_AC) {
 		int16_t dc = (int16_t)(coeffs[0] * dc_factor);
 		uint64_t t0 = profile ? os_monotonic_raw_ns() : 0;
-		add_block4_constant(dst, dst_stride, pred, pred_stride, inv_dct4x4_dc_value(dc));
+		add_block4_constant(dst, stride, inv_dct4x4_dc_value(dc));
 		if (profile) {
 			profile->add_constant_ns += os_monotonic_raw_ns() - t0;
 			profile->add_constant_calls++;
@@ -245,31 +219,23 @@ static void reconstruct_block4(uint8_t* dst, uint32_t dst_stride, const uint8_t*
 	inv_dct4x4(cdeq, res);
 	if (profile) profile->idct_ns[COEFFS_HAS_AC] += os_monotonic_raw_ns() - idct_t0;
 	uint64_t add_t0 = profile ? os_monotonic_raw_ns() : 0;
-	add_block4_residue(dst, dst_stride, pred, pred_stride, res);
+	add_block4_residue(dst, stride, res);
 	if (profile) {
 		profile->add_residue_ns += os_monotonic_raw_ns() - add_t0;
 		profile->add_residue_calls++;
 	}
 }
 
-static void reconstruct_block4_with_dc(uint8_t* dst, uint32_t dst_stride, const uint8_t* pred, uint32_t pred_stride,
-                                       int16_t dc, const int16_t* coeffs, int ac_factor, Vp8ReconProfile* profile,
+static void reconstruct_block4_with_dc(uint8_t* dst, uint32_t stride, int16_t dc,
+                                       const int16_t* coeffs, int ac_factor, Vp8ReconProfile* profile,
                                        uint32_t plane) {
-	CoeffClass cc = coeffs_classify(coeffs, 1);
+	CoeffClass cc = coeffs_classify(coeffs);
 	CoeffClass effective = (cc == COEFFS_HAS_AC) ? COEFFS_HAS_AC : (dc == 0 ? COEFFS_ZERO : COEFFS_DC_ONLY);
 	if (profile && plane < 4u) profile->block_class[plane][(int)effective]++;
 	if (cc != COEFFS_HAS_AC) {
-		if (dc == 0) {
+		if (dc != 0) {
 			uint64_t t0 = profile ? os_monotonic_raw_ns() : 0;
-			copy_block4(dst, dst_stride, pred, pred_stride);
-			if (profile) {
-				profile->copy_block_ns += os_monotonic_raw_ns() - t0;
-				profile->copy_block_calls++;
-				profile->idct_ns[COEFFS_ZERO] += os_monotonic_raw_ns() - t0;
-			}
-		} else {
-			uint64_t t0 = profile ? os_monotonic_raw_ns() : 0;
-			add_block4_constant(dst, dst_stride, pred, pred_stride, inv_dct4x4_dc_value(dc));
+			add_block4_constant(dst, stride, inv_dct4x4_dc_value(dc));
 			if (profile) {
 				profile->add_constant_ns += os_monotonic_raw_ns() - t0;
 				profile->add_constant_calls++;
@@ -291,7 +257,7 @@ static void reconstruct_block4_with_dc(uint8_t* dst, uint32_t dst_stride, const 
 	inv_dct4x4(cdeq, res);
 	if (profile) profile->idct_ns[COEFFS_HAS_AC] += os_monotonic_raw_ns() - idct_t0;
 	uint64_t add_t0 = profile ? os_monotonic_raw_ns() : 0;
-	add_block4_residue(dst, dst_stride, pred, pred_stride, res);
+	add_block4_residue(dst, stride, res);
 	if (profile) {
 		profile->add_residue_ns += os_monotonic_raw_ns() - add_t0;
 		profile->add_residue_calls++;
@@ -576,31 +542,21 @@ static void reconstruct_macroblock_keyframe(Yuv420Image* pad, const Vp8DecodedFr
 
 				uint8_t* dst = pad->y + (size_t)sy * pad->stride_y + sx;
 				uint64_t pred_t0 = profile ? os_monotonic_raw_ns() : 0;
-				if (!syntax->has_coeff) {
-					vp8_bpred4x4(dst, pad->stride_y, A, L4, mode);
-				} else {
-					uint8_t B[4][4];
-					vp8_bpred4x4(&B[0][0], 4, A, L4, mode);
-					if (profile && mode < 10u) {
-						profile->b_prediction_ns[mode] += os_monotonic_raw_ns() - pred_t0;
-						profile->b_prediction_calls[mode]++;
-					}
-
-					const int16_t* cq = coeffs->y + (size_t)sb * 16u;
-					reconstruct_block4(dst, pad->stride_y, &B[0][0], 4, cq, q->factor[TOKEN_BLOCK_Y1][0],
-					                   q->factor[TOKEN_BLOCK_Y1][1], profile, 0);
-					continue;
-				}
+				vp8_bpred4x4(dst, pad->stride_y, A, L4, mode);
 				if (profile && mode < 10u) {
 					profile->b_prediction_ns[mode] += os_monotonic_raw_ns() - pred_t0;
 					profile->b_prediction_calls[mode]++;
 				}
+				if (syntax->has_coeff) {
+					const int16_t* cq = coeffs->y + (size_t)sb * 16u;
+					reconstruct_block4(dst, pad->stride_y, cq, q->factor[TOKEN_BLOCK_Y1][0],
+					                   q->factor[TOKEN_BLOCK_Y1][1], profile, 0);
+				}
 			}
 		}
 	} else {
-		uint8_t pred_y[16 * 16];
-		uint8_t* pred_y_dst = syntax->has_coeff ? pred_y : (pad->y + (size_t)y * pad->stride_y + x);
-		uint32_t pred_y_stride = syntax->has_coeff ? 16u : pad->stride_y;
+		uint8_t* pred_y_dst = pad->y + (size_t)y * pad->stride_y + x;
+		uint32_t pred_y_stride = pad->stride_y;
 		uint8_t A16[20];
 		uint8_t L16[16];
 		get_above_row(pad->y, pad->stride_y, pad->width, x, y, 16, 127, A16);
@@ -635,12 +591,10 @@ static void reconstruct_macroblock_keyframe(Yuv420Image* pad, const Vp8DecodedFr
 		if (syntax->has_coeff) {
 			int16_t y2_dc[16];
 			const int16_t* y2q = coeffs->y2;
-			CoeffClass y2_class = coeffs_classify(y2q, 1);
-			CoeffClass y2_effective = y2_class;
-			if (y2_class == COEFFS_ZERO && y2q[0] != 0) y2_effective = COEFFS_DC_ONLY;
-			if (profile) profile->block_class[1][(int)y2_effective]++;
+			CoeffClass y2_class = coeffs_classify(y2q);
+			if (profile) profile->block_class[1][(int)y2_class]++;
 			uint64_t y2_t0 = profile ? os_monotonic_raw_ns() : 0;
-			if (y2_class == COEFFS_ZERO && y2q[0] == 0) {
+			if (y2_class == COEFFS_ZERO) {
 				memset(y2_dc, 0, sizeof(y2_dc));
 			} else if (y2_class != COEFFS_HAS_AC) {
 				int16_t dc = (int16_t)(y2q[0] * q->factor[TOKEN_BLOCK_Y2][0]);
@@ -657,7 +611,7 @@ static void reconstruct_macroblock_keyframe(Yuv420Image* pad, const Vp8DecodedFr
 #endif
 				inv_wht4x4(y2_deq, y2_dc);
 			}
-			if (profile) profile->y2_wht_ns[(int)y2_effective] += os_monotonic_raw_ns() - y2_t0;
+			if (profile) profile->y2_wht_ns[(int)y2_class] += os_monotonic_raw_ns() - y2_t0;
 
 			for (uint32_t sb_r = 0; sb_r < 4; sb_r++) {
 				for (uint32_t sb_c = 0; sb_c < 4; sb_c++) {
@@ -665,8 +619,8 @@ static void reconstruct_macroblock_keyframe(Yuv420Image* pad, const Vp8DecodedFr
 					const int16_t* cq = coeffs->y + (size_t)sb * 16u;
 					uint32_t bx = sb_c * 4u;
 					uint32_t by = sb_r * 4u;
-					reconstruct_block4_with_dc(pad->y + (size_t)(y + by) * pad->stride_y + x + bx, pad->stride_y,
-					                           pred_y + (size_t)by * 16u + bx, 16, y2_dc[(int)sb_r * 4 + (int)sb_c], cq,
+					uint8_t* dst = pred_y_dst + (size_t)by * pred_y_stride + bx;
+					reconstruct_block4_with_dc(dst, pred_y_stride, y2_dc[sb], cq,
 					                           q->factor[TOKEN_BLOCK_Y1][1], profile, 0);
 				}
 			}
@@ -678,11 +632,9 @@ static void reconstruct_macroblock_keyframe(Yuv420Image* pad, const Vp8DecodedFr
 	uint32_t cw = (pad->width + 1u) / 2u;
 	uint32_t ch = (pad->height + 1u) / 2u;
 
-	uint8_t pred_u[8 * 8];
-	uint8_t pred_vp[8 * 8];
-	uint8_t* pred_u_dst = syntax->has_coeff ? pred_u : (pad->u + (size_t)cy * pad->stride_uv + cx);
-	uint8_t* pred_v_dst = syntax->has_coeff ? pred_vp : (pad->v + (size_t)cy * pad->stride_uv + cx);
-	uint32_t pred_uv_stride = syntax->has_coeff ? 8u : pad->stride_uv;
+	uint8_t* pred_u_dst = pad->u + (size_t)cy * pad->stride_uv + cx;
+	uint8_t* pred_v_dst = pad->v + (size_t)cy * pad->stride_uv + cx;
+	uint32_t pred_uv_stride = pad->stride_uv;
 	uint8_t A8u[8];
 	uint8_t L8u[8];
 	uint8_t A8v[8];
@@ -740,17 +692,18 @@ static void reconstruct_macroblock_keyframe(Yuv420Image* pad, const Vp8DecodedFr
 		const int16_t* cvq = coeffs->v + (size_t)b * 16u;
 		uint32_t bx = bc * 4u;
 		uint32_t by = br * 4u;
-		reconstruct_block4(pad->u + (size_t)(cy + by) * pad->stride_uv + cx + bx, pad->stride_uv,
-		                   pred_u + (size_t)by * 8u + bx, 8, cuq, q->factor[TOKEN_BLOCK_UV][0],
+		uint8_t* dst_u = pred_u_dst + (size_t)by * pred_uv_stride + bx;
+		uint8_t* dst_v = pred_v_dst + (size_t)by * pred_uv_stride + bx;
+		reconstruct_block4(dst_u, pred_uv_stride, cuq, q->factor[TOKEN_BLOCK_UV][0],
 		                   q->factor[TOKEN_BLOCK_UV][1], profile, 2);
-		reconstruct_block4(pad->v + (size_t)(cy + by) * pad->stride_uv + cx + bx, pad->stride_uv,
-		                   pred_vp + (size_t)by * 8u + bx, 8, cvq, q->factor[TOKEN_BLOCK_UV][0],
+		reconstruct_block4(dst_v, pred_uv_stride, cvq, q->factor[TOKEN_BLOCK_UV][0],
 		                   q->factor[TOKEN_BLOCK_UV][1], profile, 3);
 	}
 }
 
 static int finish_keyframe_yuv(const Vp8KeyFrameHeader* kf, const Vp8DecodedFrame* decoded, Yuv420Image* pad,
-                               Yuv420Image* out, int apply_loopfilter, Vp8LoopfilterProfile* loopfilter_profile) {
+                               Yuv420Image* out, int apply_loopfilter, int keep_padding,
+                               Vp8LoopfilterProfile* loopfilter_profile) {
 	if (apply_loopfilter) {
 		int rc = loopfilter_profile ? vp8_loopfilter_apply_keyframe_profiled(pad, decoded, loopfilter_profile) :
 		                              vp8_loopfilter_apply_keyframe(pad, decoded);
@@ -760,8 +713,10 @@ static int finish_keyframe_yuv(const Vp8KeyFrameHeader* kf, const Vp8DecodedFram
 		}
 	}
 
-	if (pad->width == kf->width && pad->height == kf->height) {
+	if (keep_padding || (pad->width == kf->width && pad->height == kf->height)) {
 		*out = *pad;
+		out->width = kf->width;
+		out->height = kf->height;
 		*pad = (Yuv420Image){0};
 		return 0;
 	}
@@ -834,7 +789,7 @@ static int vp8_reconstruct_keyframe_yuv_internal(const Vp8KeyFrameHeader* kf, co
 		}
 	}
 
-	return finish_keyframe_yuv(kf, decoded, &pad, out, apply_loopfilter, loopfilter_profile);
+	return finish_keyframe_yuv(kf, decoded, &pad, out, apply_loopfilter, 0, loopfilter_profile);
 }
 
 static void recon_profile_zero(Vp8ReconProfile* profile) {
@@ -926,7 +881,7 @@ static int vp8_decode_reconstruct_keyframe_yuv_internal(ByteSpan vp8_payload, Yu
 		return -1;
 	}
 
-	int rc = finish_keyframe_yuv(&kf, &decoded, &state.pad, out, apply_loopfilter, NULL);
+	int rc = finish_keyframe_yuv(&kf, &decoded, &state.pad, out, apply_loopfilter, 1, NULL);
 	vp8_decoded_frame_free(&decoded);
 	return rc;
 }

@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 
 // --- errno support (glibc headers typically implement `errno` via __errno_location) ---
 int* __errno_location(void) {
@@ -41,6 +42,7 @@ enum {
 	__NR_mmap = 9,
 	__NR_munmap = 11,
 	__NR_fstat = 5,
+	__NR_writev = 20,
 	__NR_exit = 60,
 	__NR_openat = 257,
 };
@@ -78,6 +80,15 @@ ssize_t read(int fd, void* buf, size_t count) {
 
 ssize_t write(int fd, const void* buf, size_t count) {
 	long r = sys_write(fd, buf, (unsigned long)count);
+	if (r < 0) {
+		*__errno_location() = (int)-r;
+		return -1;
+	}
+	return (ssize_t)r;
+}
+
+ssize_t writev(int fd, const struct iovec* iov, int iovcnt) {
+	long r = sys_call3(__NR_writev, fd, (long)iov, iovcnt);
 	if (r < 0) {
 		*__errno_location() = (int)-r;
 		return -1;

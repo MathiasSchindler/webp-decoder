@@ -7,6 +7,11 @@
 
 #include <errno.h>
 
+#if defined(__SSSE3__) && !defined(VP8_DISABLE_X86_SIMD)
+#define PNG_HAVE_SSSE3 1
+#include <tmmintrin.h>
+#endif
+
 #include "../common/os.h"
 #include "../vp8/vp8_yuv_rgb.h"
 
@@ -177,6 +182,17 @@ static void crc32_adler32_update(uint32_t* crc_io, uint32_t* a, uint32_t* b, con
 		len -= n;
 		while (n >= 16u) {
 			crc = crc32_update_16(crc, buf);
+#if defined(PNG_HAVE_SSSE3)
+			const __m128i pixels = _mm_loadu_si128((const __m128i*)buf);
+			const __m128i weights = _mm_setr_epi8(16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+			const __m128i sum = _mm_sad_epu8(pixels, _mm_setzero_si128());
+			__m128i weighted = _mm_madd_epi16(_mm_maddubs_epi16(pixels, weights), _mm_set1_epi16(1));
+			weighted = _mm_add_epi32(weighted, _mm_srli_si128(weighted, 8));
+			weighted = _mm_add_epi32(weighted, _mm_srli_si128(weighted, 4));
+			// Each byte contributes to its own prefix sum and every following one.
+			bb += 16u * aa + (uint32_t)_mm_cvtsi128_si32(weighted);
+			aa += (uint32_t)_mm_cvtsi128_si32(sum) + (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(sum, 8));
+#else
 			aa += buf[0];
 			bb += aa;
 			aa += buf[1];
@@ -209,6 +225,7 @@ static void crc32_adler32_update(uint32_t* crc_io, uint32_t* a, uint32_t* b, con
 			bb += aa;
 			aa += buf[15];
 			bb += aa;
+#endif
 			buf += 16;
 			n -= 16u;
 		}

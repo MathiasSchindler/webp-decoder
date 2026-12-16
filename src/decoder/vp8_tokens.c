@@ -16,16 +16,19 @@
 
 // --- Small helpers ---
 
+#define FNV1A64_PRIME 1099511628211ull
+
 static uint64_t fnv1a64_init(void) { return 1469598103934665603ull; }
 static uint64_t fnv1a64_u32(uint64_t h, uint32_t v) {
+	if (v == 0) return h * (FNV1A64_PRIME * FNV1A64_PRIME * FNV1A64_PRIME * FNV1A64_PRIME);
 	h ^= (uint64_t)(v & 0xffu);
-	h *= 1099511628211ull;
+	h *= FNV1A64_PRIME;
 	h ^= (uint64_t)((v >> 8) & 0xffu);
-	h *= 1099511628211ull;
+	h *= FNV1A64_PRIME;
 	h ^= (uint64_t)((v >> 16) & 0xffu);
-	h *= 1099511628211ull;
+	h *= FNV1A64_PRIME;
 	h ^= (uint64_t)((v >> 24) & 0xffu);
-	h *= 1099511628211ull;
+	h *= FNV1A64_PRIME;
 	return h;
 }
 static uint64_t fnv1a64_i32(uint64_t h, int32_t v) { return fnv1a64_u32(h, (uint32_t)v); }
@@ -246,7 +249,7 @@ static void* xmalloc_array(size_t nmemb, size_t size) {
 typedef struct {
 	const uint8_t* buf;
 	const uint8_t* end;
-	uint32_t value;
+	uint64_t value;
 	uint32_t range;
 	int count;
 	uint8_t overread;
@@ -257,7 +260,7 @@ static inline BoolDecoderFastState bool_decoder_fast_state_load(const BoolDecode
 	BoolDecoderFastState s = {
 		.buf = d->buf,
 		.end = d->end,
-		.value = d->value,
+		.value = (uint64_t)d->value << 48,
 		.range = d->range,
 		.count = d->count,
 		.overread = d->overread,
@@ -267,18 +270,31 @@ static inline BoolDecoderFastState bool_decoder_fast_state_load(const BoolDecode
 }
 
 static inline void bool_decoder_fast_state_store(BoolDecoder* d, const BoolDecoderFastState* s) {
-	d->buf = s->buf;
-	d->value = s->value;
+	// Report consumption as if we had only fetched one byte at a time.
+	const int unread = (-1 - s->count) / 8;
+	d->buf = s->buf - unread;
+	d->count = s->count + unread * 8;
+	d->value = (uint32_t)(s->value >> 48) & (UINT32_MAX << (d->count + 8));
 	d->range = (uint8_t)s->range;
-	d->count = s->count;
 	d->overread = s->overread;
 	d->overread_bytes = s->overread_bytes;
 }
 
 static inline void bool_fast_refill(BoolDecoderFastState* s) {
 	if (BOOL_DECODER_UNLIKELY(s->count >= 0)) {
-		if (BOOL_DECODER_LIKELY(s->buf < s->end)) {
-			s->value |= (uint32_t)(*s->buf++) << s->count;
+		if (BOOL_DECODER_LIKELY(s->end - s->buf >= 8)) {
+			uint64_t word;
+			__builtin_memcpy(&word, s->buf, sizeof(word));
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+			word = __builtin_bswap64(word);
+#endif
+			s->value |= (word >> 16) << (s->count + 8);
+			s->buf += 6;
+			s->count -= 48;
+			return;
+		}
+		if (s->buf < s->end) {
+			s->value |= (uint64_t)(*s->buf++) << (s->count + 48);
 		} else {
 			s->overread = 1;
 			s->overread_bytes++;
@@ -289,13 +305,13 @@ static inline void bool_fast_refill(BoolDecoderFastState* s) {
 
 static inline int bool_fast_decode_bool(BoolDecoderFastState* s, uint8_t prob) {
 	uint32_t range = s->range;
-	uint32_t value = s->value;
+	uint64_t value = s->value;
 	uint32_t split = 1u + (((range - 1u) * (uint32_t)prob) >> 8);
-	uint32_t bigsplit = split << 8;
+	uint64_t bigsplit = (uint64_t)split << 56;
 
 	uint32_t bit = value >= bigsplit;
 	uint32_t mask = 0u - bit;
-	value -= bigsplit & mask;
+	value -= (uint64_t)(split & mask) << 56;
 	range = split + ((range - (split << 1)) & mask);
 
 	uint8_t shift = bool_decoder_norm_shift((uint8_t)range);
@@ -308,16 +324,16 @@ static inline int bool_fast_decode_bool(BoolDecoderFastState* s, uint8_t prob) {
 
 static inline int bool_fast_decode_bit(BoolDecoderFastState* s) {
 	uint32_t range = s->range;
-	uint32_t value = s->value;
+	uint64_t value = s->value;
 	uint32_t split = (range + 1u) >> 1;
-	uint32_t bigsplit = split << 8;
+	uint64_t bigsplit = (uint64_t)split << 56;
 
 	uint32_t bit = value >= bigsplit;
 	uint32_t mask = 0u - bit;
-	value -= bigsplit & mask;
+	value -= (uint64_t)(split & mask) << 56;
 	range = split + ((range - (split << 1)) & mask);
 
-	uint8_t shift = bool_decoder_norm_shift((uint8_t)range);
+	const uint8_t shift = bool_decoder_norm_shift((uint8_t)range);
 	s->range = range << shift;
 	s->value = value << shift;
 	s->count += shift;

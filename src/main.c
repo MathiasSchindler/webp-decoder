@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static void usage(void) {
@@ -582,6 +583,48 @@ static int cmd_info(const char* path) {
 	return 0;
 }
 
+static int write_i420_plane(int fd, uint8_t* plane, size_t width, size_t height, size_t stride) {
+	if (stride == width) return os_write_all(fd, plane, width * height);
+
+	struct iovec rows[128];
+	const size_t max_rows = sizeof(rows) / sizeof(rows[0]);
+	for (size_t y = 0; y < height;) {
+		const size_t n = height - y < max_rows ? height - y : max_rows;
+		for (size_t i = 0; i < n; i++) {
+			rows[i].iov_base = plane + (y + i) * stride;
+			rows[i].iov_len = width;
+		}
+		for (size_t i = 0; i < n;) {
+			ssize_t written = writev(fd, rows + i, (int)(n - i));
+			if (written < 0) {
+				if (errno == EINTR) continue;
+				return -1;
+			}
+			if (written == 0) {
+				errno = EIO;
+				return -1;
+			}
+			size_t bytes = (size_t)written;
+			while (i < n && bytes >= rows[i].iov_len) bytes -= rows[i++].iov_len;
+			if (bytes != 0) {
+				rows[i].iov_base = (uint8_t*)rows[i].iov_base + bytes;
+				rows[i].iov_len -= bytes;
+			}
+		}
+		y += n;
+	}
+	return 0;
+}
+
+static int write_i420(int fd, const Yuv420Image* img) {
+	const uint32_t uv_w = (img->width + 1u) / 2u;
+	const uint32_t uv_h = (img->height + 1u) / 2u;
+	if (write_i420_plane(fd, img->y, img->width, img->height, img->stride_y) != 0 ||
+	    write_i420_plane(fd, img->u, uv_w, uv_h, img->stride_uv) != 0 ||
+	    write_i420_plane(fd, img->v, uv_w, uv_h, img->stride_uv) != 0) return -1;
+	return 0;
+}
+
 static int cmd_yuv(const char* in_path, const char* out_path) {
 	ByteSpan file;
 	if (os_map_file_readonly(in_path, &file) != 0) {
@@ -617,13 +660,7 @@ static int cmd_yuv(const char* in_path, const char* out_path) {
 		return 1;
 	}
 
-	size_t ysz = (size_t)img.stride_y * (size_t)img.height;
-	size_t uvh = (size_t)((img.height + 1u) / 2u);
-	size_t uvsz = (size_t)img.stride_uv * uvh;
-	int wrc = 0;
-	wrc |= os_write_all(fd, img.y, ysz);
-	wrc |= os_write_all(fd, img.u, uvsz);
-	wrc |= os_write_all(fd, img.v, uvsz);
+	int wrc = write_i420(fd, &img);
 	(void)close(fd);
 
 	if (wrc != 0) {
@@ -673,13 +710,7 @@ static int cmd_yuvf(const char* in_path, const char* out_path) {
 		return 1;
 	}
 
-	size_t ysz = (size_t)img.stride_y * (size_t)img.height;
-	size_t uvh = (size_t)((img.height + 1u) / 2u);
-	size_t uvsz = (size_t)img.stride_uv * uvh;
-	int wrc = 0;
-	wrc |= os_write_all(fd, img.y, ysz);
-	wrc |= os_write_all(fd, img.u, uvsz);
-	wrc |= os_write_all(fd, img.v, uvsz);
+	int wrc = write_i420(fd, &img);
 	(void)close(fd);
 
 	if (wrc != 0) {
