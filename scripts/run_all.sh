@@ -3,6 +3,18 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+if [[ "${1:-}" != --deep ]]; then
+	ROOT_DIR=$(pwd)
+	. "$ROOT_DIR/scripts/common.sh"
+	require_libwebp_dwebp
+	exec python3 scripts/smoke_platform.py --dwebp "$DWEBP" "$@"
+fi
+
+if [[ "$#" -ne 1 ]]; then
+	echo "error: --deep must be used on its own" >&2
+	exit 2
+fi
+
 cores() {
 	local n
 	n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)

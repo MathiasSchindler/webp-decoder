@@ -50,8 +50,9 @@ Engineering / build system status:
   `build/encoder` binaries. The default decoder is speed-oriented
   (`-O3 -march=native`); `make BUILD_DIR=build/portable NATIVE=0` keeps
   the decoder on baseline `-march=x86-64`, which includes SSE2.
-- `make test` runs the decoder/encoder oracle gates; keep `TMPDIR` inside
-  `build/test-artifacts/_tmp` for reproducible local validation.
+- `make test` runs the Commons decoder and encoder oracle checks.
+  `make test-deep` runs the historical milestone gates when investigating a
+  regression.
 
 ## Current scope and known limitations
 

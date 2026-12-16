@@ -10,7 +10,7 @@ It complements (does not replace) the existing correctness/oracle gates.
 - Detect accidental **quality regressions** when changing encoder heuristics (mode decision, quant, tokenization, probabilities, etc.).
 - Keep the repo’s core properties:
   - deterministic encoder output from the syscall-only build
-  - stable test execution via `make test` (`scripts/run_all.sh`)
+  - stable diagnostic test execution via `make test-deep`
 - Prefer an in-repo implementation: **C tool** for computing PSNR and SSIM.
 
 ## Non-goals
@@ -55,7 +55,7 @@ Quality metrics depend heavily on *what* you compare. These choices must remain 
   - `scripts/enc_quality_manifest.sh` (current metrics)
   - `scripts/enc_quality_check.sh` (guardrail vs baseline)
   - `scripts/enc_quality_expected.txt` (pinned baseline; update via `--update`)
-  - Wired into `make test` via `scripts/run_all.sh`.
+  - Wired into `make test-deep` via `scripts/run_all.sh --deep`.
 
 Frozen SSIM parameters (must remain stable):
 - luma: `Y = (77*R + 150*G + 29*B + 128) >> 8` (full-range)

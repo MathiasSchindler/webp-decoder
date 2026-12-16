@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise the production CLIs without a reference executable."""
+"""Exercise the production CLIs on Wikimedia Commons photos."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +11,7 @@ import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCES = ROOT / "images" / "commons-sources.json"
 
 
 def run(executable, *args, status=0):
@@ -53,19 +55,66 @@ def read_rgb_png(path, width, height):
     return rgb
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    default = ROOT / "build"
-    if os.name == "nt":
-        default /= "windows-arm64"
-    parser.add_argument("--build-dir", type=Path, default=default)
-    args = parser.parse_args()
-    suffix = ".exe" if os.name == "nt" else ""
-    decoder = (args.build_dir / f"decoder{suffix}").resolve()
-    encoder = (args.build_dir / f"encoder{suffix}").resolve()
-    fixture = ROOT / "images" / "synthetic" / "generated" / "webp" / "gen_checker_129x129_q90.webp"
-    width = height = 129
+def commons_cases(corpus):
+    recipe = json.loads(SOURCES.read_text(encoding="utf-8"))
+    cases = []
+    for source in recipe["sources"]:
+        for edge in recipe["long_edges"]:
+            stem = f"{source['id']}-le{edge}"
+            png = corpus / "prepared" / f"{stem}.png"
+            webps = [corpus / "generated-webp" / f"{stem}-q{q}.webp" for q in recipe["qualities"]]
+            for path in [png, *webps]:
+                require(path.is_file(),
+                        f"missing Commons fixture: {path}; run python scripts/prepare_commons_corpus.py "
+                        f"--out-dir \"{corpus}\"")
+            with png.open("rb") as stream:
+                header = stream.read(24)
+            require(len(header) == 24 and header[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+                    f"{png}: invalid PNG header")
+            width = int.from_bytes(header[16:20], "big")
+            height = int.from_bytes(header[20:24], "big")
+            longest = min(edge, max(source["width"], source["height"]))
+            require(width > 0 and height > 0 and max(width, height) == longest,
+                    f"{png}: unexpected dimensions {width}x{height}; expected a {longest} px long edge")
+            cases.append((png, webps, width, height))
+    require(cases and recipe["qualities"], "Commons recipe must specify at least one source, size, and quality")
+    return cases
+
+
+def check_ppm(ppm, width, height, source):
     header = f"P6\n{width} {height}\n255\n".encode("ascii")
+    require(ppm.startswith(header) and len(ppm) == len(header) + 3 * width * height,
+            f"{source}: wrong PPM dimensions or pixel count")
+    return header
+
+
+def check_commons(cases, decoder, encoder, dwebp):
+    with tempfile.TemporaryDirectory(prefix="webp-commons-test-") as directory:
+        scratch = Path(directory)
+        actual = scratch / "decoder.ppm"
+        oracle = scratch / "libwebp.ppm"
+        encoded = scratch / "encoded.webp"
+        decode_checks = 0
+        encode_checks = 0
+        for png, webps, width, height in cases:
+            for webp in webps:
+                compare_oracle(webp, width, height, decoder, dwebp, actual, oracle)
+                decode_checks += 1
+            run(encoder, png, encoded)
+            compare_oracle(encoded, width, height, decoder, dwebp, actual, oracle, source=png)
+            encode_checks += 1
+    print(f"Commons oracle checks passed: {decode_checks} decoder fixtures, {encode_checks} encoder round trips")
+
+
+def compare_oracle(webp, width, height, decoder, dwebp, actual, oracle, source=None):
+    run(decoder, "-ppm", webp, actual)
+    run(dwebp, "-quiet", webp, "-ppm", "-o", oracle)
+    pixels = actual.read_bytes()
+    check_ppm(pixels, width, height, source or webp)
+    require(pixels == oracle.read_bytes(), f"{source or webp}: decoder pixels differ from dwebp")
+
+
+def smoke(decoder, encoder, fixture, width, height):
     with tempfile.TemporaryDirectory(prefix="webp smoke ") as directory:
         scratch = Path(directory)
         input_path = scratch / "b\u00f6undary image.webp"
@@ -73,7 +122,7 @@ def main():
         ppm_path, png_path, yuv_path = (scratch / name for name in ("decoded.ppm", "d\u00e9coded.png", "out.i420"))
         run(decoder, "-ppm", input_path, ppm_path)
         ppm = ppm_path.read_bytes()
-        require(ppm.startswith(header) and len(ppm) == len(header) + 3 * width * height, "wrong PPM dimensions")
+        header = check_ppm(ppm, width, height, fixture)
         streamed, _ = run(decoder, "-ppm-stream", input_path)
         require(streamed == ppm, "streaming and normal PPM differ")
         if os.name == "nt":
@@ -97,7 +146,35 @@ def main():
         read_rgb_png(png_path, width, height)
         _, diagnostic = run(decoder, "-info", scratch / "missing.webp", status=1)
         require(b"cannot open/map" in diagnostic, "missing input diagnostic")
-    print("Platform smoke test passed")
+    print(f"Platform smoke test passed ({fixture.name})")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    default = ROOT / "build"
+    if os.name == "nt":
+        default /= "windows-arm64"
+    parser.add_argument("--build-dir", type=Path, default=default)
+    parser.add_argument("--corpus-dir", type=Path, default=ROOT / "images" / "commons")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dwebp", type=Path, help="also check the full Commons corpus against this reference decoder")
+    mode.add_argument("--synthetic", action="store_true", help="use the 129x129 boundary fixture for diagnosis")
+    args = parser.parse_args()
+    suffix = ".exe" if os.name == "nt" else ""
+    decoder = (args.build_dir / f"decoder{suffix}").resolve()
+    encoder = (args.build_dir / f"encoder{suffix}").resolve()
+    try:
+        if args.synthetic:
+            fixture = ROOT / "images" / "synthetic" / "generated" / "webp" / "gen_checker_129x129_q90.webp"
+            smoke(decoder, encoder, fixture, 129, 129)
+        else:
+            cases = commons_cases(args.corpus_dir.resolve())
+            _, webps, width, height = cases[0]
+            smoke(decoder, encoder, webps[-1], width, height)
+            if args.dwebp:
+                check_commons(cases, decoder, encoder, args.dwebp.resolve())
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"error: {error}\n")
 
 
 if __name__ == "__main__":

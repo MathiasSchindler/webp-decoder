@@ -213,8 +213,10 @@ Acceptance:
 
 - Make changes **one lever at a time**.
 - Always keep:
-  - `make test` green (correctness + determinism + no-regression gate)
+  - `make test` green on the Commons corpus
   - byte-stable output for unchanged encoder settings and manifests
+- Use `make test-deep` for synthetic milestone checks when investigating a
+  regression.
 - Measure improvements using a fixed harness and write down results.
 
 ## Tooling (what we already have)

@@ -9,33 +9,38 @@ Conventions:
 - Scripts intentionally avoid extra dependencies; they use POSIX-ish shell tools (`sh`, `awk`, `sed`, `grep`, `sha256sum`).
 - Temporary outputs should go under `build/test-artifacts/<script-name>/` and be cleaned up on success.
 
-## Running everything
-
-For a focused check of the built CLIs (including Unicode paths, streaming
-output and a PNG→WebP→PNG round trip), run `python scripts/smoke_platform.py`.
-It works on Linux x86-64 and Windows ARM64 without the libwebp tools.
-
-Most scripts rely on libwebp’s oracle tools (`webpinfo`, `dwebp`, sometimes `cwebp`).
-
-You can point scripts at your libwebp build via:
-
-- `LIBWEBP_BIN_DIR=/path/to/libwebp/examples`
-
-To run the full decoder+encoder gate suite in a stable order:
+## Routine tests: Commons photos
 
 ```sh
+python3 scripts/prepare_commons_corpus.py
 make test
 ```
 
-This invokes `scripts/run_all.sh`.
+`make test` compares every prepared Commons WebP against `dwebp` and encodes
+each prepared PNG, checking that both decoders agree on the result.
+Set `LIBWEBP_BIN_DIR=/path/to/libwebp/examples` if `dwebp` is not on `PATH`.
+Tests do not download data or fall back to synthetic images if the
+[Commons corpus](../images/README.md) is missing.
 
-The decoder WebP corpus used by the later byte-exact gates is:
+On Windows ARM64 or Linux x86-64, run `python scripts/smoke_platform.py` after
+building for a one-photo smoke test without an oracle. It checks Unicode
+paths, streaming, PNG/PPM parity and an encoder round trip. Pass
+`--dwebp <path>` to run the full photo checks, or `--corpus-dir <path>` if the
+corpus was prepared elsewhere.
+
+## Deep investigation: synthetic and milestone gates
+
+Use `make test-deep` for hard-to-isolate regressions. It invokes
+`scripts/run_all.sh --deep` and runs the historical milestone gates, including
+exact synthetic baselines and broader checks against `webpinfo` and `dwebp`.
+For a single macroblock-boundary check, run
+`python scripts/smoke_platform.py --synthetic`.
+
+The later byte-exact diagnostic gates scan:
 `images/synthetic/tiny/webp/*.webp`, `images/synthetic/legacy/webp/*.webp`,
 `images/synthetic/generated/webp/*.webp`, `images/commons/*.webp`,
 `images/commons/generated-webp/*.webp`, and `images/examples/*.webp`.
-The Commons and examples directories are optional local inputs; ordinary
-regression runs do not download anything. See the [Commons recipe](../images/README.md)
-to prepare the optional photo fixtures.
+Commons and examples are optional inputs for the deep gates.
 
 For an auditable snapshot of decoder feature/quality parity against libwebp,
 including the local corpus inventory and unsupported-feature matrix, run:

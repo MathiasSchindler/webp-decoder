@@ -41,8 +41,10 @@ kernels. `-ppm-stream` works on both platforms, but `-ppm-worker` uses Linux
 processes and is not available on Windows. Use Command Prompt or PowerShell
 7.4+ to redirect binary PPM stdout to a file on Windows.
 
-Run the end-to-end smoke check with `python scripts/smoke_platform.py` on
-Windows or `python3 scripts/smoke_platform.py` on Linux after building.
+Prepare the [Commons photo corpus](images/README.md) before running tests.
+On Linux, `make test` validates the photo corpus against libwebp. On Windows
+or Linux, `python scripts/smoke_platform.py` runs a focused photo check.
+Use `make test-deep` on Linux for synthetic and milestone diagnostics.
 
 ## Decode WebP
 

@@ -13,7 +13,8 @@ Guiding constraints
 
 Repo/testing reality (post-cleanup)
 
-- `make test` runs `scripts/run_all.sh` and enforces a stable gate order.
+- `make test` runs the Commons end-to-end checks; `make test-deep` runs
+  the milestone gates and synthetic baselines.
 - Oracle tools are resolved via `LIBWEBP_BIN_DIR`.
 - Script temp outputs live under `build/test-artifacts/<script>/`.
 - The only production encoder is `build/encoder`; deterministic output and

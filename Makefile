@@ -58,7 +58,7 @@ CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wpedantic -Werror \
 
 LDFLAGS_COMMON := -flto
 
-.PHONY: all clean nolibc test profile-decode-stages
+.PHONY: all clean nolibc test test-deep profile-decode-stages
 .PHONY: enc_pngdump
 .PHONY: enc_png2ppm
 .PHONY: enc_quality_metrics
@@ -83,13 +83,16 @@ all nolibc:
 	@exit 2
 endif
 
-test: all \
+test: all
+	./scripts/run_all.sh --build-dir "$(BUILD_DIR)"
+
+test-deep: all \
 	enc_pngdump enc_png2ppm enc_quality_metrics enc_webpwrap enc_boolselftest \
 	enc_m03_miniframe enc_m04_miniframe enc_m05_yuvdump enc_m06_intradump \
 	enc_m07_quantdump enc_m08_tokentest enc_m09_dcenc enc_m09_modeenc enc_m09_bpredenc
 	# Run gates without inheriting MAKEFLAGS/MAKELEVEL to avoid jobserver warnings
 	# from scripts that invoke `make` internally.
-	env -u MAKEFLAGS -u MAKELEVEL TEST_JOBS=$(JOBS) ./scripts/run_all.sh
+	env -u MAKEFLAGS -u MAKELEVEL TEST_JOBS=$(JOBS) ./scripts/run_all.sh --deep
 
 profile-decode-stages: all
 	python3 scripts/profile_decode_stages.py --runs $(PROFILE_RUNS) --out-dir $(PROFILE_OUT)

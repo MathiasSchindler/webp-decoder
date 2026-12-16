@@ -26,7 +26,7 @@ is a development tool, not a runtime dependency.
 
 ## Validation and naming
 
-[`scripts/run_all.sh`](scripts/run_all.sh) runs the decoder and encoder gates
-for `make test`. The two executable names are checked by
-[`scripts/smoke_binaries.sh`](scripts/smoke_binaries.sh); see
-[the scripts guide](scripts/README.md) for oracle tools and test artifacts.
+[`scripts/run_all.sh`](scripts/run_all.sh) runs the Commons decoder and
+encoder checks for `make test`. `make test-deep` invokes the milestone gates,
+including the executable checks in [`scripts/smoke_binaries.sh`](scripts/smoke_binaries.sh).
+See [the scripts guide](scripts/README.md) for oracle tools and test artifacts.

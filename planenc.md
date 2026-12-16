@@ -424,7 +424,7 @@ Goal: make the encoder safe and deterministic.
 
 ## Current regression suite
 
-[`make test`](scripts/README.md#running-everything) runs the milestone gates
-listed in [`scripts/run_all.sh`](scripts/run_all.sh). Use the
-[quality guardrail](quality.md) to check heuristic changes and
-[features.md](features.md) for new format work.
+[`make test`](scripts/README.md#routine-tests-commons-photos) checks prepared
+Commons PNG inputs through the encoder and both decoders. Use `make test-deep`
+for the synthetic milestone baselines, the [quality guardrail](quality.md)
+to check heuristic changes, and [features.md](features.md) for new format work.

@@ -2,7 +2,9 @@
 
 ## Checked-in regression fixtures
 
-The offline fixtures live under [synthetic/](synthetic/):
+The offline fixtures live under [synthetic/](synthetic/) for targeted
+investigation. Run `make test-deep` when you need the milestone and
+synthetic coverage rather than the routine photo checks.
 
 | Group | Contents |
 |---|---|
@@ -14,8 +16,8 @@ The offline fixtures live under [synthetic/](synthetic/):
 recreates the generated WebPs with `cwebp`. The PPM inputs are deterministic
 and generated temporarily, so they are not checked in.
 
-The optional photo corpus below is separate: this repository does not ship
-its originals or derivatives.
+Routine tests use the separate Commons photo corpus below. This repository
+does not ship its originals or derivatives.
 
 ## Recreate the Wikimedia Commons corpus
 
@@ -25,6 +27,10 @@ libwebp's `cwebp` on `PATH`:
 ```sh
 python3 scripts/prepare_commons_corpus.py
 ```
+
+After preparation, `make test` runs the photo-based oracle checks;
+`python scripts/smoke_platform.py` runs a focused photo check on Windows or
+Linux without the oracle tool.
 
 Use `python` instead of `python3` if that's how Python is installed. No image
 tools are needed for `--fetch-only`. When you already have the originals,
