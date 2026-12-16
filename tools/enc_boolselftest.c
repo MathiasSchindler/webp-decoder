@@ -31,14 +31,18 @@ int main(int argc, char** argv) {
 	uint32_t seed = 0x12345678u;
 	for (int i = 0; i < N; i++) {
 		uint32_t r = xorshift32(&seed);
-		uint8_t p = (uint8_t)(1u + (r & 0xFEu)); // [1..255] odd/even mix, exclude 0
-		probs[i] = p;
-		bits[i] = (uint8_t)((r >> 8) & 1u);
+		if ((i & 63) < 8) {
+			// Rare decisions force repeated renormalization across byte boundaries.
+			probs[i] = (i & 1) ? 1u : 255u;
+			bits[i] = (uint8_t)((i & 1) == 0);
+		} else {
+			probs[i] = (uint8_t)(1u + (r & 0xFEu));
+			bits[i] = (uint8_t)((r >> 8) & 1u);
+		}
 	}
 
 	EncBoolEncoder enc;
 	enc_bool_init(&enc);
-
 	// Also exercise literal helper.
 	enc_bool_put_literal(&enc, 0xA5u, 8);
 	for (int i = 0; i < N; i++) enc_bool_put(&enc, probs[i], bits[i]);

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <stdint.h>
+#include <stddef.h>
+
+#include "enc_rgb_to_yuv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +20,12 @@ typedef struct {
 // This is intentionally a simple heuristic for now, but mirrors the general
 // VP8 intent: stronger filtering at lower quality (higher qindex).
 void enc_vp8_loopfilter_from_qindex(uint8_t qindex, EncVp8LoopFilterParams* out);
+
+// Choose a normal filter level by scoring the original and reconstructed
+// samples along a bounded set of VP8 block edges.
+void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const EncYuv420Image* recon,
+                            const uint8_t* y_modes, const int16_t* coeffs, size_t coeffs_per_mb,
+                            EncVp8LoopFilterParams* out);
 
 #ifdef __cplusplus
 }

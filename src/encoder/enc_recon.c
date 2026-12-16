@@ -906,6 +906,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 								  size_t* coeffs_count_out,
 								  uint8_t* qindex_out,
 								  const EncVp8Segmentation* segmentation,
+								  EncVp8LoopFilterParams* auto_filter_out,
 								  const EncBpredRdoTuning* tuning);
 
 int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
@@ -921,10 +922,9 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 					 size_t* coeffs_count_out,
 					 uint8_t* qindex_out,
 					 const EncVp8Segmentation* segmentation,
+					 EncVp8LoopFilterParams* auto_filter_out,
 					 const EncBpredRdoTuning* tuning) {
-	int rate_mode = 0;
-	if (tuning) rate_mode = (int)tuning->rate_mode;
-	const int use_rate_estimation = (rate_mode != 0);
+	const int refine = tuning && tuning->rate_mode != 0 && token_probs_mode != ENC_VP8_TOKEN_PROBS_DEFAULT;
 
 	// Pass 1: always run with default probability tables for entropy-rate estimation.
 	uint8_t* y1 = NULL;
@@ -950,11 +950,12 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                               &c1n,
 	                                               &q1,
 	                                               segmentation,
+	                                               refine ? NULL : auto_filter_out,
 	                                               tuning);
 	if (rc != 0) return rc;
 
 	// Only refine when a rate estimator is enabled AND token probs are adaptive.
-	if (!use_rate_estimation || token_probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT) {
+	if (!refine) {
 		*y_modes_out = y1;
 		*y_modes_count_out = y1n;
 		*b_modes_out = b1;
@@ -995,6 +996,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                             coeffs_count_out,
 	                                             qindex_out,
 	                                             segmentation,
+	                                             auto_filter_out,
 	                                             tuning);
 }
 
@@ -1656,6 +1658,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							 size_t* coeffs_count_out,
 							 uint8_t* qindex_out,
 							 const EncVp8Segmentation* segmentation,
+							 EncVp8LoopFilterParams* auto_filter_out,
 							 const EncBpredRdoTuning* tuning) {
 	// This largely mirrors enc_vp8_encode_bpred_uv_sad_inloop(), but chooses
 	// predictor modes using a quantization-aware distortion estimate:
@@ -2212,8 +2215,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				if (use_entropy_rate) {
 					if (!use_dry_run_rate) {
 						uint32_t bits_q8 = 0;
-						uint8_t y2_has = 0;
-						bits_q8 += enc_vp8_estimate_keyframe_block_token_bits_q8(1, 0, 0, 0, y2, &y2_has);
+						bits_q8 += enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+							1, 0, 0, 0, y2, NULL, coeff_probs_override);
 						uint8_t above_y[4] = {0, 0, 0, 0};
 						uint8_t left_y[4] = {0, 0, 0, 0};
 						uint8_t y_has[4][4];
@@ -2223,7 +2226,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 								uint8_t left_has = (cc == 0) ? left_y[rr] : y_has[rr][cc - 1];
 								uint8_t above_has = (rr == 0) ? above_y[cc] : y_has[rr - 1][cc];
 								uint8_t has = 0;
-								bits_q8 += enc_vp8_estimate_keyframe_block_token_bits_q8(0, 1, left_has, above_has, tmp[rr * 4 + cc], &has);
+								bits_q8 += enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+									0, 1, left_has, above_has, tmp[rr * 4 + cc], &has, coeff_probs_override);
 								y_has[rr][cc] = has;
 							}
 						}
@@ -2429,6 +2433,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 		}
 	}
 
+	if (auto_filter_out) {
+		const EncYuv420Image reconstructed = {w, h, recon.y_stride, recon.uv_stride, recon.y, recon.u, recon.v};
+		enc_vp8_loopfilter_auto((uint8_t)qindex, yuv, &reconstructed, y_modes, out, coeffs_per_mb, auto_filter_out);
+	}
 	enc_vp8_recon_free(&recon);
 	*y_modes_out = y_modes;
 	*y_modes_count_out = (size_t)mb_total;

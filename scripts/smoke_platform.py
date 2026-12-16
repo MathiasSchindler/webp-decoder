@@ -106,6 +106,7 @@ def check_commons(cases, decoder, encoder, dwebp):
             encode_checks += 1
         png, _, width, height = cases[0]
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
+        check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
     print(f"Commons oracle checks passed: {decode_checks} decoder fixtures, {encode_checks} encoder round trips")
 
 
@@ -146,6 +147,23 @@ def check_segmentation(png, width, height, decoder, encoder, dwebp, scratch):
     print(f"Segmentation check passed ({png.name}): both segments, deterministic output, oracle and streaming parity")
 
 
+def check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch):
+    fixed = scratch / "fixed-loopfilter.webp"
+    auto = scratch / "auto-loopfilter.webp"
+    default = scratch / "default-loopfilter.webp"
+    run(encoder, "--loopfilter", png, fixed)
+    run(encoder, "--loopfilter-auto", png, auto)
+    run(encoder, png, default)
+    require(auto.read_bytes() == default.read_bytes(), f"{png}: default encoding does not match automatic loopfilter")
+    fixed_yuv, auto_yuv = scratch / "fixed.i420", scratch / "auto.i420"
+    run(decoder, "-yuv", fixed, fixed_yuv)
+    run(decoder, "-yuv", auto, auto_yuv)
+    require(fixed_yuv.read_bytes() == auto_yuv.read_bytes(), f"{png}: filter selection changed unfiltered pixels")
+    compare_oracle(auto, width, height, decoder, dwebp, scratch / "auto.ppm", scratch / "auto-oracle.ppm",
+                   source=png)
+    print(f"Automatic loopfilter check passed ({png.name})")
+
+
 def check_loopfilter(decoder, webp, enabled):
     info, _ = run(decoder, "-info", webp)
     level = re.search(rb"(?m)^  Level:[ \t]+([0-9]+)$", info)
@@ -179,7 +197,7 @@ def smoke(decoder, encoder, fixture, width, height):
 
         encoded = scratch / "r\u00e9encoded.webp"
         run(encoder, "--bpred-rdo-lambda-mul", "5000000010", png_path, encoded, status=2)
-        run(encoder, png_path, encoded)
+        run(encoder, "--loopfilter", png_path, encoded)
         check_loopfilter(decoder, encoded, enabled=True)
         unfiltered = scratch / "unfiltered.webp"
         run(encoder, "--no-loopfilter", png_path, unfiltered)

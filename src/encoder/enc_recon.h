@@ -144,6 +144,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 				 size_t* coeffs_count_out,
 				 uint8_t* qindex_out,
 				 const EncVp8Segmentation* segmentation,
+				 EncVp8LoopFilterParams* auto_filter_out,
 				 const EncBpredRdoTuning* tuning);
 
 #ifdef __cplusplus

@@ -1,108 +1,9 @@
 #include "vp8_loopfilter.h"
 #include "../arch/vp8_loopfilter.h"
+#include "../vp8/vp8_lf_edges.h"
 
 #include <errno.h>
 #include <stddef.h>
-
-static inline int iabs_i32(int v) { return (v < 0) ? -v : v; }
-
-static inline int clamp_i8(int v) {
-	if (v < -128) return -128;
-	if (v > 127) return 127;
-	return v;
-}
-
-static inline uint8_t clamp_u8(int v) {
-	if (v < 0) return 0;
-	if (v > 255) return 255;
-	return (uint8_t)v;
-}
-
-static inline int p_at(const uint8_t* q0, int step, int k) {
-	return (int)q0[k * step];
-}
-
-static int high_edge_variance(const uint8_t* q0, int step, int hev_threshold) {
-	int p1 = p_at(q0, step, -2);
-	int p0 = p_at(q0, step, -1);
-	int q0v = p_at(q0, step, 0);
-	int q1 = p_at(q0, step, 1);
-	return iabs_i32(p1 - p0) > hev_threshold || iabs_i32(q1 - q0v) > hev_threshold;
-}
-
-static int simple_threshold(const uint8_t* q0, int step, int filter_limit) {
-	int p1 = p_at(q0, step, -2);
-	int p0 = p_at(q0, step, -1);
-	int q0v = p_at(q0, step, 0);
-	int q1 = p_at(q0, step, 1);
-	return (iabs_i32(p0 - q0v) * 2 + (iabs_i32(p1 - q1) >> 1)) <= filter_limit;
-}
-
-static int normal_threshold(const uint8_t* q0, int step, int edge_limit, int interior_limit) {
-	int I = interior_limit;
-	int E = edge_limit;
-	if (!simple_threshold(q0, step, 2 * E + I)) return 0;
-
-	int p3 = p_at(q0, step, -4);
-	int p2 = p_at(q0, step, -3);
-	int p1 = p_at(q0, step, -2);
-	int p0 = p_at(q0, step, -1);
-	int q0v = p_at(q0, step, 0);
-	int q1 = p_at(q0, step, 1);
-	int q2 = p_at(q0, step, 2);
-	int q3 = p_at(q0, step, 3);
-
-	return iabs_i32(p3 - p2) <= I && iabs_i32(p2 - p1) <= I && iabs_i32(p1 - p0) <= I && iabs_i32(q3 - q2) <= I &&
-	       iabs_i32(q2 - q1) <= I && iabs_i32(q1 - q0v) <= I;
-}
-
-static void filter_common(uint8_t* q0, int step, int use_outer_taps) {
-	int p1 = p_at(q0, step, -2);
-	int p0 = p_at(q0, step, -1);
-	int q0v = p_at(q0, step, 0);
-	int q1 = p_at(q0, step, 1);
-
-	int a = 3 * (q0v - p0);
-	if (use_outer_taps) a += clamp_i8(p1 - q1);
-	a = clamp_i8(a);
-
-	int f1 = clamp_i8(a + 4) >> 3;
-	int f2 = clamp_i8(a + 3) >> 3;
-
-	q0[0] = clamp_u8(q0v - f1);
-	q0[-step] = clamp_u8(p0 + f2);
-
-	if (!use_outer_taps) {
-		int a2 = (f1 + 1) >> 1;
-		q0[step] = clamp_u8(q1 - a2);
-		q0[-2 * step] = clamp_u8(p1 + a2);
-	}
-}
-
-static void filter_mb_edge(uint8_t* q0, int step) {
-	int p2 = p_at(q0, step, -3);
-	int p1 = p_at(q0, step, -2);
-	int p0 = p_at(q0, step, -1);
-	int q0v = p_at(q0, step, 0);
-	int q1 = p_at(q0, step, 1);
-	int q2 = p_at(q0, step, 2);
-	int q3 = p_at(q0, step, 3);
-
-	(void)q3;
-	int w = clamp_i8(clamp_i8(p1 - q1) + 3 * (q0v - p0));
-
-	int a = (27 * w + 63) >> 7;
-	q0[-step] = clamp_u8(p0 + a);
-	q0[0] = clamp_u8(q0v - a);
-
-	a = (18 * w + 63) >> 7;
-	q0[-2 * step] = clamp_u8(p1 + a);
-	q0[step] = clamp_u8(q1 - a);
-
-	a = (9 * w + 63) >> 7;
-	q0[-3 * step] = clamp_u8(p2 + a);
-	q0[2 * step] = clamp_u8(q2 - a);
-}
 
 static void filter_mb_v_edge(uint8_t* src_q0, int stride, int edge_limit, int interior_limit, int hev_threshold,
                             int size_blocks) {
@@ -111,11 +12,11 @@ static void filter_mb_v_edge(uint8_t* src_q0, int stride, int edge_limit, int in
 	return;
 #endif
 	for (int i = 0; i < 8 * size_blocks; i++) {
-		if (normal_threshold(src_q0, 1, edge_limit, interior_limit)) {
-			if (high_edge_variance(src_q0, 1, hev_threshold))
-				filter_common(src_q0, 1, 1);
+		if (vp8_lf_normal_threshold(src_q0, 1, edge_limit, interior_limit)) {
+			if (vp8_lf_high_edge_variance(src_q0, 1, hev_threshold))
+				vp8_lf_filter_common(src_q0, 1, 1);
 			else
-				filter_mb_edge(src_q0, 1);
+				vp8_lf_filter_mb_edge(src_q0, 1);
 		}
 		src_q0 += stride;
 	}
@@ -128,8 +29,8 @@ static void filter_subblock_v_edge(uint8_t* src_q0, int stride, int edge_limit, 
 	return;
 #endif
 	for (int i = 0; i < 8 * size_blocks; i++) {
-		if (normal_threshold(src_q0, 1, edge_limit, interior_limit)) {
-			filter_common(src_q0, 1, high_edge_variance(src_q0, 1, hev_threshold));
+		if (vp8_lf_normal_threshold(src_q0, 1, edge_limit, interior_limit)) {
+			vp8_lf_filter_common(src_q0, 1, vp8_lf_high_edge_variance(src_q0, 1, hev_threshold));
 		}
 		src_q0 += stride;
 	}
@@ -148,11 +49,11 @@ static void filter_mb_h_edge(uint8_t* src_q0, int stride, int edge_limit, int in
 	}
 #endif
 	for (int i = 0; i < 8 * size_blocks; i++) {
-		if (normal_threshold(src_q0, stride, edge_limit, interior_limit)) {
-			if (high_edge_variance(src_q0, stride, hev_threshold))
-				filter_common(src_q0, stride, 1);
+		if (vp8_lf_normal_threshold(src_q0, stride, edge_limit, interior_limit)) {
+			if (vp8_lf_high_edge_variance(src_q0, stride, hev_threshold))
+				vp8_lf_filter_common(src_q0, stride, 1);
 			else
-				filter_mb_edge(src_q0, stride);
+				vp8_lf_filter_mb_edge(src_q0, stride);
 		}
 		src_q0 += 1;
 	}
@@ -171,8 +72,8 @@ static void filter_subblock_h_edge(uint8_t* src_q0, int stride, int edge_limit, 
 	}
 #endif
 	for (int i = 0; i < 8 * size_blocks; i++) {
-		if (normal_threshold(src_q0, stride, edge_limit, interior_limit)) {
-			filter_common(src_q0, stride, high_edge_variance(src_q0, stride, hev_threshold));
+		if (vp8_lf_normal_threshold(src_q0, stride, edge_limit, interior_limit)) {
+			vp8_lf_filter_common(src_q0, stride, vp8_lf_high_edge_variance(src_q0, stride, hev_threshold));
 		}
 		src_q0 += 1;
 	}
@@ -183,7 +84,7 @@ static void filter_v_edge_simple(uint8_t* src_q0, int stride, int filter_limit) 
 	arch_vp8_filter_v_edge_simple(src_q0, stride, filter_limit);
 #else
 	for (int i = 0; i < 16; i++) {
-		if (simple_threshold(src_q0, 1, filter_limit)) filter_common(src_q0, 1, 1);
+		if (vp8_lf_simple_threshold(src_q0, 1, filter_limit)) vp8_lf_filter_common(src_q0, 1, 1);
 		src_q0 += stride;
 	}
 #endif
@@ -194,7 +95,7 @@ static void filter_h_edge_simple(uint8_t* src_q0, int stride, int filter_limit) 
 	arch_vp8_filter_h_edge_simple(src_q0, stride, filter_limit);
 #else
 	for (int i = 0; i < 16; i++) {
-		if (simple_threshold(src_q0, stride, filter_limit)) filter_common(src_q0, stride, 1);
+		if (vp8_lf_simple_threshold(src_q0, stride, filter_limit)) vp8_lf_filter_common(src_q0, stride, 1);
 		src_q0 += 1;
 	}
 #endif

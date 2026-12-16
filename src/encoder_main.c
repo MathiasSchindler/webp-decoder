@@ -21,15 +21,16 @@ typedef enum {
 static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "Usage: ");
 	fmt_write_str(OS_STDERR, argv0);
-	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter|--no-loopfilter] [--segmentation] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
+	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter|--no-loopfilter|--loopfilter-auto] [--segmentation] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
 	                 "\n"
 	                 "Standalone VP8 keyframe (lossy) encoder producing a simple WebP container.\n"
 	                 "\n"
 	                 "Options:\n"
 	                 "  --q <0..100>           Quality (mapped to VP8 qindex). Default: 75\n"
 	                 "  --mode <bpred|bpred-rdo|i16|dc>  Intra mode strategy. Default: bpred-rdo\n"
-	                 "  --loopfilter | --lf    Enable deblocking (default for bpred-rdo)\n"
+	                 "  --loopfilter | --lf    Enable fixed quantizer-based deblocking\n"
 	                 "  --no-loopfilter      Disable deblocking\n"
+	                 "  --loopfilter-auto    Select deblocking from reconstructed edges (bpred-rdo default)\n"
 	                 "  --segmentation       Enable variance-based quantization (bpred-rdo only)\n"
 	                 "  --token-probs <default|adaptive|adaptive2>  Emit coefficient token prob updates. Default: adaptive\n"
 	                 "  --mb-skip              Experimental: signal mb_skip_coeff and omit tokens for all-zero MBs\n"
@@ -129,6 +130,11 @@ int main(int argc, char** argv) {
 		}
 		if (strcmp(argv[argi], "--no-loopfilter") == 0) {
 			loopfilter_override = 0;
+			argi += 1;
+			continue;
+		}
+		if (strcmp(argv[argi], "--loopfilter-auto") == 0) {
+			loopfilter_override = 2;
 			argi += 1;
 			continue;
 		}
@@ -281,6 +287,11 @@ int main(int argc, char** argv) {
 		fmt_write_str(OS_STDERR, "error: --segmentation requires --mode bpred-rdo\n");
 		return 2;
 	}
+	const int auto_filter = loopfilter_override == 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
+	if (auto_filter && mode != ENC_MODE_BPRED_RDO) {
+		fmt_write_str(OS_STDERR, "error: --loopfilter-auto requires --mode bpred-rdo\n");
+		return 2;
+	}
 	const char* in_path = argv[argi++];
 	const char* out_path = argv[argi++];
 
@@ -325,6 +336,7 @@ int main(int argc, char** argv) {
 	int16_t* coeffs = NULL;
 	size_t coeffs_count = 0;
 	uint8_t qindex = 0;
+	EncVp8LoopFilterParams filter = {0};
 
 	int rc = 0;
 	if (mode == ENC_MODE_DC) {
@@ -365,6 +377,7 @@ int main(int argc, char** argv) {
 		                                       &coeffs_count,
 									   &qindex,
 									   segmentation,
+									   auto_filter ? &filter : NULL,
 									   &tuning);
 	} else {
 		rc = enc_vp8_encode_bpred_uv_sad_inloop(&yuv,
@@ -393,11 +406,10 @@ int main(int argc, char** argv) {
 
 	uint8_t* vp8 = NULL;
 	size_t vp8_size = 0;
-	const int enable_loopfilter = loopfilter_override < 0 ? mode == ENC_MODE_BPRED_RDO : loopfilter_override;
-	EncVp8LoopFilterParams filter;
+	const int enable_loopfilter = auto_filter || loopfilter_override == 1;
 	const EncVp8LoopFilterParams* lf = NULL;
 	if (enable_loopfilter) {
-		enc_vp8_loopfilter_from_qindex(qindex, &filter);
+		if (!auto_filter) enc_vp8_loopfilter_from_qindex(qindex, &filter);
 		lf = &filter;
 	}
 	if (mode == ENC_MODE_DC) {

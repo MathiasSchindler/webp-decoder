@@ -1,6 +1,8 @@
 #include "enc_loopfilter.h"
+#include "../vp8/vp8_lf_edges.h"
 
 #include <errno.h>
+#include <string.h>
 
 static uint8_t clamp_u8(int v, int lo, int hi) {
 	if (v < lo) return (uint8_t)lo;
@@ -48,4 +50,97 @@ void enc_vp8_loopfilter_from_qindex(uint8_t qindex, EncVp8LoopFilterParams* out)
 		.sharpness = clamp_u8(sharpness, 0, 7),
 		.use_lf_delta = 0,
 	};
+}
+
+typedef struct {
+	int level;
+	uint64_t error;
+} FilterTrial;
+
+enum { FILTER_TRIAL_COUNT = 5, FILTER_SAMPLE_LIMIT = 256 };
+
+static void score_edge(const uint8_t* source, int source_step, const uint8_t* recon, int recon_step,
+                       int mb_edge, FilterTrial trials[FILTER_TRIAL_COUNT]) {
+	uint8_t original[8], before[8];
+	for (int k = -4; k < 4; k++) {
+		original[4 + k] = source[k * source_step];
+		before[4 + k] = recon[k * recon_step];
+	}
+	for (int i = 0; i < FILTER_TRIAL_COUNT; i++) {
+		const int level = trials[i].level;
+		uint8_t sample[8];
+		memcpy(sample, before, sizeof(sample));
+		uint8_t* q = sample + 4;
+		const int edge_limit = mb_edge ? level + 2 : level;
+		if (level && vp8_lf_normal_threshold(q, 1, edge_limit, level)) {
+			const int hev = vp8_lf_high_edge_variance(q, 1, (level >= 15) + (level >= 40));
+			if (mb_edge && !hev) vp8_lf_filter_mb_edge(q, 1);
+			else vp8_lf_filter_common(q, 1, hev);
+		}
+		for (int k = 1; k < 7; k++) {
+			const int diff = (int)sample[k] - (int)original[k];
+			trials[i].error += (uint32_t)(diff * diff);
+		}
+	}
+}
+
+static void score_mb_plane(const uint8_t* source, const uint8_t* recon, uint32_t source_stride,
+                           uint32_t recon_stride, uint32_t width, uint32_t height,
+                           uint32_t mb_x, uint32_t mb_y, uint32_t block, int subblocks,
+                           FilterTrial trials[FILTER_TRIAL_COUNT]) {
+	const uint32_t x = mb_x * block, y = mb_y * block;
+	for (uint32_t edge = 0; edge < block && (edge == 0 || subblocks); edge += 4) {
+		const uint32_t ex = x + edge, ey = y + edge;
+		for (uint32_t offset = 1; offset < block; offset += 4) {
+			if (ex >= 4u && ex + 3u < width && y + offset < height) {
+				score_edge(source + (size_t)(y + offset) * source_stride + ex, 1,
+				           recon + (size_t)(y + offset) * recon_stride + ex, 1,
+				           edge == 0, trials);
+			}
+			if (ey >= 4u && ey + 3u < height && x + offset < width) {
+				score_edge(source + (size_t)ey * source_stride + x + offset, (int)source_stride,
+				           recon + (size_t)ey * recon_stride + x + offset, (int)recon_stride,
+				           edge == 0, trials);
+			}
+		}
+	}
+}
+
+void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const EncYuv420Image* recon,
+                            const uint8_t* y_modes, const int16_t* coeffs, size_t coeffs_per_mb,
+                            EncVp8LoopFilterParams* out) {
+	enc_vp8_loopfilter_from_qindex(qindex, out);
+	const int base = out->level;
+	if (base == 0) return;
+	FilterTrial trials[FILTER_TRIAL_COUNT] = {
+		{base, 0}, {0, 0}, {(2 * base + 1) / 3, 0},
+		{clamp_u8(base + (base + 1) / 2, 0, 63), 0}, {clamp_u8(2 * base, 0, 63), 0},
+	};
+	const uint32_t width = source->width, height = source->height;
+	const uint32_t cols = (width + 15u) / 16u;
+	const uint32_t total = cols * ((height + 15u) / 16u);
+	const uint32_t samples = total < FILTER_SAMPLE_LIMIT ? total : FILTER_SAMPLE_LIMIT;
+	const uint32_t uv_w = (width + 1u) / 2u, uv_h = (height + 1u) / 2u;
+	for (uint32_t i = 0; i < samples; i++) {
+		const uint32_t lo = i * total / samples;
+		const uint32_t hi = (i + 1u) * total / samples;
+		const uint32_t mb = lo + (i * 37u) % (hi - lo);
+		int subblocks = y_modes[mb] == 4;
+		for (size_t k = 0; !subblocks && k < coeffs_per_mb; k++) {
+			subblocks = coeffs[(size_t)mb * coeffs_per_mb + k] != 0;
+		}
+		const uint32_t x = mb % cols, y = mb / cols;
+		score_mb_plane(source->y, recon->y, source->y_stride, recon->y_stride,
+		               width, height, x, y, 16, subblocks, trials);
+		score_mb_plane(source->u, recon->u, source->uv_stride, recon->uv_stride,
+		               uv_w, uv_h, x, y, 8, subblocks, trials);
+		score_mb_plane(source->v, recon->v, source->uv_stride, recon->uv_stride,
+		               uv_w, uv_h, x, y, 8, subblocks, trials);
+	}
+	int best = 0;
+	for (int i = 1; i < FILTER_TRIAL_COUNT; i++) {
+		if (trials[i].error < trials[best].error) best = i;
+	}
+	// Isolated edges only approximate the full filtering pass.
+	if (trials[best].error * 1000u < trials[0].error * 997u) out->level = (uint8_t)trials[best].level;
 }

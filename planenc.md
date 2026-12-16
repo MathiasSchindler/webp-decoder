@@ -35,7 +35,7 @@ Important note up front: a practical encoder will not be bit-identical to libweb
   key frame and one token partition. Segmentation is opt-in in `bpred-rdo`.
 - Implemented modes: `dc`, `i16`, `bpred`, and the default `bpred-rdo`.
   Adaptive coefficient probabilities are enabled by default in the
-  B_PRED modes. Loopfilter signaling defaults to on for `bpred-rdo` and
+  B_PRED modes. Loopfilter selection defaults to automatic for `bpred-rdo` and
   off for the other modes.
 
 Not implemented:
@@ -65,9 +65,9 @@ Current CLI:
 
 - `./build/encoder <in.png> <out.webp>` encodes lossy VP8 (defaults: `--q 75`, `--mode bpred-rdo`)
 - `./build/encoder --q <0..100> --mode <bpred-rdo|bpred|i16|dc> <in.png> <out.webp>` selects quality and intra mode
-- `./build/encoder --loopfilter <in.png> <out.webp>` explicitly enables
-  deblocking with header parameters derived from qindex. Use
-  `--no-loopfilter` to opt out of the `bpred-rdo` default.
+- `--loopfilter-auto` selects a deblocking level from reconstructed edges
+  and is the `bpred-rdo` default. `--loopfilter` forces the fixed qindex
+  mapping, and `--no-loopfilter` disables deblocking.
 - `./build/encoder --segmentation <in.png> <out.webp>` opts into
   variance-based macroblock quantization in `bpred-rdo`.
 
@@ -95,21 +95,23 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 |---:|---|---|---|
 | 0 | PNG reader (minimal subset) | Done | `src/encoder/enc_png.c` |
 | 1 | WebP container writer | Done | `src/encoder/enc_riff.c` |
-| 2 | VP8 bit/bool writer primitives | Done | `src/encoder/enc_bool.c` |
 | 3 | Minimal VP8 key frame (solid 16×16) | Done | `src/encoder/enc_vp8_miniframe.c` |
 | 4 | Arbitrary dimensions + padding/cropping | Done | `src/encoder/enc_pad.c` |
 | 5 | RGB→YUV420 (deterministic) | Done | `src/encoder/enc_rgb_to_yuv.c` |
-| 6 | Intra predict (DC only) + forward transform | Done | `src/encoder/enc_intra_dc.c`, `src/encoder/enc_transform.c` |
 | 7 | Quantization + `-q` mapping | Done | `src/encoder/enc_quant.c` |
-| 8 | Token encoding (non-zero coeffs) | Done | `src/encoder/enc_vp8_tokens.c` |
 | 9 | Mode decisions + in-loop recon | Done (I16, B_PRED and B_PRED RDO) | `src/encoder/enc_recon.c` |
-| 10 | Loopfilter params (header) | Done (enabled by default in `bpred-rdo`) | `src/encoder/enc_loopfilter.c` |
+| 10 | Loopfilter selection | Done (automatic for `bpred-rdo`) | `src/encoder/enc_loopfilter.c` |
 | 11 | Segmentation | Done (opt-in two-segment RDO) | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
 | 12 | Token partitions > 1 | Not started | `src/encoder/enc_vp8_tokens.c` |
 | 13 | `VP8X` + metadata chunks | Not started | `src/encoder/enc_riff.c` |
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
 | 15 | Lossless (`VP8L`) | Not started | (new module) |
 | 16 | Hardening/fuzzing | Not started | cross-cutting |
+
+Completed foundations are covered by the [M2 bool round trip](scripts/enc_m02_bool_selftest.sh),
+[M6 transform manifest](scripts/enc_m06_intra_check.sh), and
+[M8 token round trip](scripts/enc_m08_tokens_check.sh). Their implementation
+steps are no longer part of the roadmap.
 
 ## Test data layout (repo contract)
 
@@ -178,20 +180,6 @@ Tests:
 
 - `scripts/enc_m01_webp_container_smoke.sh` (wraps existing `images/synthetic/tiny/webp/*.webp` VP8 payloads and validates with `webpinfo`)
 - Size fields match actual file length
-
-### M2 — VP8 bit writer + boolean entropy encoder (`src/encoder/enc_bool.c`)
-
-Goal: implement the VP8 bit writer + boolean entropy *encoder*.
-
-Implement:
-
-- A bounded bit writer
-- VP8 bool encoder per RFC 6386 (inverse of the decoder’s bool decoder)
-
-Tests:
-
-- `scripts/enc_m02_bool_selftest.sh` (round-trip bool encoder → existing bool decoder)
-- Deterministic synthetic sequence (fixed RNG seed inside `build/enc_boolselftest`)
 
 ### M3 — Minimal VP8 bitstream that decodes (solid-color 16×16)
 
@@ -275,27 +263,6 @@ Tests:
 - Manual spot check:
   - `make enc_m05_yuvdump && ./build/enc_m05_yuvdump --i420 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.i420`
 
-### M6 — Intra prediction (DC only) + forward transforms
-
-Primary modules: `src/encoder/enc_intra_dc.c`, `src/encoder/enc_transform.c`
-
-Goal: for each block, compute residual = (input - predictor) and run the forward transforms.
-
-Implement:
-
-- Intra predictors: start with DC_PRED only
-- Forward transforms (DCT/WHT)
-
-This milestone does **not** include quantization or token encoding yet; it exists to lock down the
-predictor/transform math deterministically (mirroring libwebp scalar behavior) before we start
-throwing coeffs away.
-
-Tests:
-
-- `scripts/enc_m06_intra_check.sh` (hash-gates deterministic coefficient dumps for `images/synthetic/tiny/png-in/*.png`)
-- Manual spot check:
-  - `make enc_m06_intradump && ./build/enc_m06_intradump images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.bin`
-
 ### M7 — Quantization + `-q` mapping
 
 Primary module: `src/encoder/enc_quant.c`
@@ -315,31 +282,6 @@ Tests:
 - `scripts/enc_m07_quant_check.sh` (hash-gates quantized coefficient dumps for `images/synthetic/tiny/png-in/*.png` across a small set of q values)
 - Manual spot check:
   - `make enc_m07_quantdump && ./build/enc_m07_quantdump --q 75 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.bin`
-
-### M8 — Token encoding for non-zero coeffs
-
-Primary module: `src/encoder/enc_vp8_tokens.c`
-
-Goal: support real images (not just “all EOB”).
-
-Implement:
-
-- Tokenization and entropy coding for coefficient blocks
-- Still keep `Total partitions: 1`
-
-This milestone is validated by round-tripping our encoded token partition through the
-existing decoder token parser and requiring the decoded coefficient hash to match the
-coefficients we encoded.
-
-Tests:
-
-- Round-trip: encode → decode works across a curated subset of `images/synthetic/tiny/png-in/`
-
-Deterministic gate:
-
-- `scripts/enc_m08_tokens_check.sh` (hash-gates VP8 payload bytes for `images/synthetic/tiny/png-in/*.png` across a small set of q values; tool verifies coeff round-trip)
-- Manual spot check:
-  - `make enc_m08_tokentest && ./build/enc_m08_tokentest --q 75 images/synthetic/tiny/png-in/solid_rgb_16x16_255_000_000.png out.vp8`
 
 ### M9 — Mode decisions (still simple, deterministic)
 
@@ -372,13 +314,17 @@ Goal: set loop filter header fields sensibly.
 
 Implemented (current slice):
 
-- Explicit `--loopfilter` and `--no-loopfilter` switches override the mode's
-  default for deterministic loopfilter header params.
-- The default is on for `bpred-rdo` and off for other modes.
+- Automatic selection tests candidate levels on sampled reconstructed
+  luma and chroma edges. It keeps the fixed level unless the score
+  improves. It is the default for `bpred-rdo`.
+- `--loopfilter` keeps the deterministic qindex mapping; `--no-loopfilter`
+  disables deblocking. Other encoder modes default to off.
 
 Tests:
 
 - `scripts/enc_m10_loopfilter_check.sh` gates `webpinfo -bitstream_info`-extracted header fields across a small quality set.
+- The Commons oracle suite verifies that automatic selection is
+  deterministic, preserves the unfiltered pixels, and matches `dwebp`.
 
 ### M11 — Segmentation (optional but powerful)
 
@@ -402,6 +348,8 @@ Tests:
 - The Commons oracle suite checks both segment IDs and quantizer deltas via
   `-dump_mb`, deterministic encoded bytes, and exact pixels against `dwebp`
   and the streaming decoder. See [encoder.md](encoder.md) for quality results.
+- Keep segmentation opt-in until a selection policy avoids meaningful
+  regressions across held-out images and metrics.
 
 ### M12 — Token partitions > 1
 

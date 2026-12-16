@@ -94,6 +94,37 @@ the bird and chalk photos needed 2.6% and 0.9% more bytes, respectively.
 The option stays off by default because the gains vary by image and do
 not carry over to RGB PSNR.
 
+## December 2026: automatic filter selection and follow-up audits
+
+The default RDO mode now tries normal filter levels on a bounded sample
+of reconstructed luma and chroma edges. It uses the decoder's scalar
+filter kernels and retains the fixed qindex level unless the sampled
+error improves. `--loopfilter` still selects the old fixed mapping.
+
+On Windows ARM64 at `-q 35, 65, 90`, automatic selection saved **1.0% at
+matched luma SSIM** on the six 320/896-pixel Commons inputs. It saved
+**0.5%** on the three 1920-pixel versions at `-q 40, 65, 90`. Average RGB
+PSNR at matched bytes was essentially unchanged on the smaller inputs
+and gained 0.01 dB at 1920. Four of nine inputs improved in matched-SSIM
+rate and the rest were unchanged in this sweep. The selection step had
+less than 1% measured overhead against fixed filtering in the same build.
+With filtering fixed, 18 paired encodes matched the previous build byte
+for byte and total encode time was within 0.3%.
+
+- **M11:** A milder two-index segmentation split still lost 0.03 dB
+  RGB PSNR on average at matched bytes (up to 0.07 dB on one image),
+  despite saving 1.3% at matched SSIM on the six smaller inputs. The
+  existing four-index `--segmentation` remains opt-in.
+- **M8/M9:** A more precise Q8 entropy-cost table needed 0.35% more bytes
+  at matched SSIM and did not improve RGB PSNR, so it was not adopted.
+  The optional entropy estimator now uses the same adaptive token
+  probabilities for I16 and B_PRED decisions. The default dry-run
+  estimator is unchanged. The six-case entropy sweep did not show a
+  measurable quality change from this correction.
+- **M2/M6:** Both experimental bool-writer shortcuts were byte-exact,
+  but neither made the measured encodes faster. The production writer
+  and integer forward transforms are unchanged.
+
 ## Historical baseline and tuning
 
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):
