@@ -71,46 +71,17 @@ Testing
 
 ## F2 — Segmentation (quality deltas) (maps to planenc M11)
 
-Problem
+`--segmentation` implements opt-in two-segment RDO and writes the VP8 map
+and quantizer deltas in partition zero. It gives smoother macroblocks a
+finer quantizer and textured ones a coarser quantizer, using local luma
+variance as the activity metric. With segmentation off, every macroblock
+uses the same base quantizer.
 
-- Currently: no segmentation. Every macroblock uses the same qindex.
-- Segmentation is a core VP8 feature and a large lever for improving quality for the same average q.
-
-Goal
-
-- Implement segmentation headers + per-macroblock segment id.
-- Start with a minimal deterministic strategy; refine later.
-
-Phase 1: bitstream support (no heuristics)
-
-- Implement VP8 segmentation header fields:
-  - `segmentation_enabled = 1`
-  - `update_mb_segmentation_map = 1`
-  - `update_segment_feature_data = 1`
-  - `segment_feature_mode = 0` (deltas)
-  - deltas for quant (and later filter) for up to 4 segments
-- Emit the map updates and macroblock segment IDs in the first compressed
-  partition, as specified by RFC 6386.
-
-Phase 2: a simple deterministic map
-
-- Example baseline mapping (deterministic):
-  - Segment 0: default q
-  - Segment 1: q - 10 for “high-detail” blocks
-  - Segment 2: q + 10 for “flat” blocks
-  - Segment 3: unused (0)
-- Classify blocks via a cheap metric over the source luma (or residual energy).
-
-Testing
-
-- `scripts/enc_m11_seg_manifest.sh`:
-  - encode a small set of images with `--segmentation` enabled
-  - extract:
-    - `webpinfo -bitstream_info` segmentation flags + q deltas
-    - deterministic hash of the segmentation map bytes (or a textual dump)
-- `scripts/enc_m11_seg_check.sh` compares to expected.
-- Cross-check:
-  - decode via `dwebp` and our `decoder` to ensure it remains valid.
+The [Commons tests](scripts/README.md#routine-tests-commons-photos) check
+the transmitted segments, deterministic output, and pixel parity with
+`dwebp`. See [encoder.md](encoder.md) for the comparison with the
+unsegmented encoder. Choosing stronger or additional segment deltas
+adaptively, and adding segment-level filter adjustments, are still open.
 
 ---
 

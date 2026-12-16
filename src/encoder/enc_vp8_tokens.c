@@ -783,6 +783,30 @@ static int count_block_coeff_prob_branches(uint32_t counts[4][8][3][num_dct_toke
 	return current_has_coeffs;
 }
 
+static void enc_write_segmentation(EncBoolEncoder* e, const EncVp8Segmentation* seg) {
+	enc_bool_put(e, 128, seg != NULL);
+	if (!seg) return;
+
+	enc_bool_put(e, 128, 1); // update_mb_segmentation_map
+	enc_bool_put(e, 128, 1); // update_segment_feature_data
+	enc_bool_put(e, 128, 0); // delta mode
+	for (int i = 0; i < 4; i++) {
+		const int delta = i < ENC_VP8_SEGMENT_COUNT ? seg->dq[i] : 0;
+		enc_bool_put(e, 128, delta != 0);
+		if (delta != 0) {
+			enc_bool_put_literal(e, (uint32_t)(delta < 0 ? -delta : delta), 7);
+			enc_bool_put(e, 128, delta < 0);
+		}
+	}
+	for (int i = 0; i < 4; i++) enc_bool_put(e, 128, 0); // no filter deltas
+
+	// Only the left branch (segments 0 and 1) needs a signaled probability.
+	enc_bool_put(e, 128, 0);
+	enc_bool_put(e, 128, seg->prob_flat != 255);
+	if (seg->prob_flat != 255) enc_bool_put_literal(e, seg->prob_flat, 8);
+	enc_bool_put(e, 128, 0);
+}
+
 static void enc_part0_for_grid(EncBoolEncoder* e,
 							  uint32_t mb_cols,
 							  uint32_t mb_rows,
@@ -798,12 +822,13 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 							  const uint8_t* uv_modes,
 							  const uint8_t* b_modes,
 							  const EncVp8LoopFilterParams* lf,
+							  const EncVp8Segmentation* segmentation,
 							  const uint8_t coeff_probs_override[4][8][3][num_dct_tokens - 1]) {
 	// Match decoder parse order in src/decoder/vp8_tokens.c.
 	enc_bool_put(e, 128, 0);        // color_space
 	enc_bool_put(e, 128, 0);        // clamping_type
 
-	enc_bool_put(e, 128, 0);        // segmentation_enabled
+	enc_write_segmentation(e, segmentation);
 
 	uint8_t lf_use_simple = lf ? (uint8_t)(lf->use_simple != 0) : 0;
 	uint8_t lf_level = lf ? (uint8_t)(lf->level & 63u) : 0;
@@ -869,6 +894,10 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 		for (uint32_t mb_c = 0; mb_c < mb_cols; mb_c++) {
 			uint32_t mb_index = mb_r * mb_cols + mb_c;
 
+			if (segmentation) {
+				enc_bool_put(e, 255, 0);
+				enc_bool_put(e, segmentation->prob_flat, segmentation->ids[mb_index]);
+			}
 			if (mb_skip_coeff) {
 				uint8_t skip = mb_skip_coeff[mb_index] ? 1u : 0u;
 				enc_bool_put(e, prob_skip_false, skip);
@@ -1545,129 +1574,12 @@ int enc_vp8_build_keyframe_intra_coeffs_ex(uint32_t width,
 									  size_t coeffs_count,
 									  uint8_t** out_payload,
 									  size_t* out_size) {
-	if (!out_payload || !out_size) {
-		errno = EINVAL;
-		return -1;
-	}
-	*out_payload = NULL;
-	*out_size = 0;
-	if (!coeffs) {
-		errno = EINVAL;
-		return -1;
-	}
-
-	uint32_t mb_cols = 0, mb_rows = 0;
-	if (enc_vp8_mb_grid(width, height, &mb_cols, &mb_rows) != 0) return -1;
-	uint64_t mb_total64 = (uint64_t)mb_cols * (uint64_t)mb_rows;
-	if (mb_total64 == 0 || mb_total64 > (1u << 20)) {
-		errno = EOVERFLOW;
-		return -1;
-	}
-	uint32_t mb_total = (uint32_t)mb_total64;
-
-	const size_t coeffs_per_mb = 16 + (16 * 16) + (4 * 16) + (4 * 16);
-	if (coeffs_count != (size_t)mb_total * coeffs_per_mb) {
-		errno = EINVAL;
-		return -1;
-	}
-
-	uint8_t* mb_skip_coeff = NULL;
-	uint8_t prob_skip_false = 255;
-	if (enable_mb_skip) {
-		mb_skip_coeff = (uint8_t*)malloc((size_t)mb_total);
-		if (!mb_skip_coeff) {
-			errno = ENOMEM;
-			return -1;
-		}
-		uint32_t non_skipped = 0;
-		for (uint32_t mb_i = 0; mb_i < mb_total; mb_i++) {
-			const int16_t* mb = coeffs + (size_t)mb_i * coeffs_per_mb;
-			int any = 0;
-			for (size_t i = 0; i < coeffs_per_mb; i++) {
-				if (mb[i] != 0) {
-					any = 1;
-					break;
-				}
-			}
-			mb_skip_coeff[mb_i] = any ? 0u : 1u;
-			if (any) non_skipped++;
-		}
-		uint32_t total = mb_total;
-		uint32_t num = non_skipped * 256u + (total / 2u);
-		uint32_t p = (total ? (num / total) : 255u);
-		if (p <= 0u) p = 1u;
-		if (p >= 256u) p = 255u;
-		prob_skip_false = (uint8_t)p;
-	}
-
-	EncBoolEncoder p0;
-	enc_bool_init(&p0);
-	enc_part0_for_grid(&p0,
-							mb_cols,
-							mb_rows,
-							q_index,
-							y1_dc_delta_q,
-							y2_dc_delta_q,
-							y2_ac_delta_q,
-							uv_dc_delta_q,
-							uv_ac_delta_q,
-							mb_skip_coeff,
-							prob_skip_false,
-							y_modes,
-							uv_modes,
-							b_modes,
-							lf,
-							/*coeff_probs_override=*/NULL);
-	enc_bool_finish(&p0);
-	if (enc_bool_error(&p0)) {
-		enc_bool_free(&p0);
-		free(mb_skip_coeff);
-		errno = EINVAL;
-		return -1;
-	}
-	const size_t p0_size = enc_bool_size(&p0);
-	if (p0_size > 0x7FFFFu) {
-		enc_bool_free(&p0);
-		errno = EINVAL;
-		return -1;
-	}
-
-	EncBoolEncoder tok;
-	enc_bool_init(&tok);
-	enc_tokens_for_grid(&tok, mb_cols, mb_rows, y_modes, coeffs, /*coeff_probs_override=*/NULL, mb_skip_coeff);
-	enc_bool_finish(&tok);
-	if (enc_bool_error(&tok)) {
-		enc_bool_free(&tok);
-		enc_bool_free(&p0);
-		free(mb_skip_coeff);
-		errno = EINVAL;
-		return -1;
-	}
-	const size_t tok_size = enc_bool_size(&tok);
-
-	const size_t uncompressed = 10;
-	size_t total = uncompressed + p0_size + tok_size;
-	uint8_t* buf = (uint8_t*)malloc(total);
-	if (!buf) {
-		enc_bool_free(&tok);
-		enc_bool_free(&p0);
-		free(mb_skip_coeff);
-		errno = ENOMEM;
-		return -1;
-	}
-
-	write_vp8_frame_tag(&buf[0], (uint32_t)p0_size);
-	write_keyframe_start_code_and_dims(&buf[3], (uint16_t)width, (uint16_t)height);
-	memcpy(&buf[uncompressed], enc_bool_data(&p0), p0_size);
-	memcpy(&buf[uncompressed + p0_size], enc_bool_data(&tok), tok_size);
-
-	enc_bool_free(&tok);
-	enc_bool_free(&p0);
-	free(mb_skip_coeff);
-
-	*out_payload = buf;
-	*out_size = total;
-	return 0;
+	return enc_vp8_build_keyframe_intra_coeffs_ex_probs(width, height, q_index,
+	                                                  y1_dc_delta_q, y2_dc_delta_q, y2_ac_delta_q,
+	                                                  uv_dc_delta_q, uv_ac_delta_q, enable_mb_skip,
+	                                                  y_modes, uv_modes, b_modes, lf,
+	                                                  ENC_VP8_TOKEN_PROBS_DEFAULT, NULL, coeffs,
+	                                                  coeffs_count, out_payload, out_size);
 }
 
 int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
@@ -1684,30 +1596,11 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 										  const uint8_t* b_modes,
 										  const EncVp8LoopFilterParams* lf,
 										  EncVp8TokenProbsMode probs_mode,
+										  const EncVp8Segmentation* segmentation,
 										  const int16_t* coeffs,
 										  size_t coeffs_count,
 										  uint8_t** out_payload,
 										  size_t* out_size) {
-	if (probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT) {
-		return enc_vp8_build_keyframe_intra_coeffs_ex(width,
-		                                            height,
-		                                            q_index,
-		                                            y1_dc_delta_q,
-		                                            y2_dc_delta_q,
-		                                            y2_ac_delta_q,
-		                                            uv_dc_delta_q,
-		                                            uv_ac_delta_q,
-		                                            enable_mb_skip,
-		                                            y_modes,
-		                                            uv_modes,
-		                                            b_modes,
-		                                            lf,
-		                                            coeffs,
-		                                            coeffs_count,
-		                                            out_payload,
-		                                            out_size);
-	}
-
 	if (!out_payload || !out_size) {
 		errno = EINVAL;
 		return -1;
@@ -1729,7 +1622,8 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	uint32_t mb_total = (uint32_t)mb_total64;
 
 	const size_t coeffs_per_mb = 16 + (16 * 16) + (4 * 16) + (4 * 16);
-	if (coeffs_count != (size_t)mb_total * coeffs_per_mb) {
+	if (coeffs_count != (size_t)mb_total * coeffs_per_mb ||
+	    !enc_vp8_segmentation_valid(segmentation, mb_total)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1764,10 +1658,14 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	}
 
 	uint8_t coeff_probs[4][8][3][num_dct_tokens - 1];
-	if (probs_mode == ENC_VP8_TOKEN_PROBS_ADAPTIVE2) {
-		enc_vp8_compute_adaptive_coeff_probs2(coeff_probs, mb_cols, mb_rows, y_modes, coeffs);
-	} else {
-		enc_vp8_compute_adaptive_coeff_probs(coeff_probs, mb_cols, mb_rows, y_modes, coeffs);
+	const uint8_t (*prob_override)[8][3][num_dct_tokens - 1] = NULL;
+	if (probs_mode != ENC_VP8_TOKEN_PROBS_DEFAULT) {
+		if (probs_mode == ENC_VP8_TOKEN_PROBS_ADAPTIVE2) {
+			enc_vp8_compute_adaptive_coeff_probs2(coeff_probs, mb_cols, mb_rows, y_modes, coeffs);
+		} else {
+			enc_vp8_compute_adaptive_coeff_probs(coeff_probs, mb_cols, mb_rows, y_modes, coeffs);
+		}
+		prob_override = (const uint8_t (*)[8][3][num_dct_tokens - 1])coeff_probs;
 	}
 
 	EncBoolEncoder p0;
@@ -1787,7 +1685,8 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	                   uv_modes,
 	                   b_modes,
 	                   lf,
-	                   (const uint8_t (*)[8][3][num_dct_tokens - 1])coeff_probs);
+	                   segmentation,
+	                   prob_override);
 	enc_bool_finish(&p0);
 	if (enc_bool_error(&p0)) {
 		enc_bool_free(&p0);
@@ -1798,6 +1697,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	const size_t p0_size = enc_bool_size(&p0);
 	if (p0_size > 0x7FFFFu) {
 		enc_bool_free(&p0);
+		free(mb_skip_coeff);
 		errno = EINVAL;
 		return -1;
 	}
@@ -1809,7 +1709,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	                    mb_rows,
 	                    y_modes,
 	                    coeffs,
-	                    (const uint8_t (*)[8][3][num_dct_tokens - 1])coeff_probs,
+	                    prob_override,
 	                    mb_skip_coeff);
 	enc_bool_finish(&tok);
 	if (enc_bool_error(&tok)) {

@@ -32,7 +32,7 @@ Important note up front: a practical encoder will not be bit-identical to libweb
   alpha. The decoder expands grayscale to RGB and takes the high byte of
   16-bit samples; the encoder ignores alpha.
 - Output: simple lossy WebP (`RIFF`/`WEBP` + one `VP8 ` chunk), with one
-  key frame, one token partition, and no segmentation.
+  key frame and one token partition. Segmentation is opt-in in `bpred-rdo`.
 - Implemented modes: `dc`, `i16`, `bpred`, and the default `bpred-rdo`.
   Adaptive coefficient probabilities are enabled by default in the
   B_PRED modes. Loopfilter signaling defaults to on for `bpred-rdo` and
@@ -68,6 +68,8 @@ Current CLI:
 - `./build/encoder --loopfilter <in.png> <out.webp>` explicitly enables
   deblocking with header parameters derived from qindex. Use
   `--no-loopfilter` to opt out of the `bpred-rdo` default.
+- `./build/encoder --segmentation <in.png> <out.webp>` opts into
+  variance-based macroblock quantization in `bpred-rdo`.
 
 Use `--mode bpred` for the simple baseline.
 
@@ -102,7 +104,7 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 | 8 | Token encoding (non-zero coeffs) | Done | `src/encoder/enc_vp8_tokens.c` |
 | 9 | Mode decisions + in-loop recon | Done (I16, B_PRED and B_PRED RDO) | `src/encoder/enc_recon.c` |
 | 10 | Loopfilter params (header) | Done (enabled by default in `bpred-rdo`) | `src/encoder/enc_loopfilter.c` |
-| 11 | Segmentation (optional) | Not started | `src/encoder/enc_vp8_tokens.c` |
+| 11 | Segmentation | Done (opt-in two-segment RDO) | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
 | 12 | Token partitions > 1 | Not started | `src/encoder/enc_vp8_tokens.c` |
 | 13 | `VP8X` + metadata chunks | Not started | `src/encoder/enc_riff.c` |
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
@@ -111,14 +113,12 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 
 ## Test data layout (repo contract)
 
-Use existing data folders:
-
-- `images/synthetic/tiny/png-in/` as encoder input
-- `images/synthetic/tiny/webp/` as *reference* outputs from libwebp (not bit-identical target)
-- Add new folder(s) if needed:
-  - `images/webp-enc/` for our encoder outputs
-  - `images/metrics/` for PSNR/SSIM manifests
-  - `images/testvectors/` for small hand-picked encoder regression vectors (optional)
+- Use [prepared Commons PNGs](images/README.md) for routine correctness and
+  quality measurements.
+- Use `images/synthetic/tiny/png-in/` and `images/synthetic/tiny/webp/`
+  for the historical milestone gates when investigating a regression.
+- Keep generated test outputs under `build/test-artifacts/`; the checked-in
+  synthetic test manifests live in `scripts/`.
 
 ---
 
@@ -354,10 +354,8 @@ Implemented (current slice):
 - Signal chosen `ymode` per macroblock in partition 0 (keyframe ymode tree/probs).
 - Signal chosen `uv_mode` per macroblock in partition 0 (keyframe uv tree/probs).
 - Add `B_PRED` (4x4 luma intra) with per-subblock mode decisions by SAD, signaled in partition 0 (keyframe bmode tree/probs).
-
-Next incremental improvements (later):
-
-- Consider adding a lightweight rate proxy (token cost estimate) to the mode decision.
+- `bpred-rdo` scores reconstructed distortion and token rate. It supports
+  `proxy`, `entropy`, and `dry-run` rate estimates and defaults to `dry-run`.
 
 Tests:
 
@@ -376,7 +374,7 @@ Implemented (current slice):
 
 - Explicit `--loopfilter` and `--no-loopfilter` switches override the mode's
   default for deterministic loopfilter header params.
-- Default behavior remains unchanged unless explicitly enabled.
+- The default is on for `bpred-rdo` and off for other modes.
 
 Tests:
 
@@ -384,19 +382,26 @@ Tests:
 
 ### M11 — Segmentation (optional but powerful)
 
-Primary module: `src/encoder/enc_vp8_tokens.c`
+Primary modules: `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c`,
+and `src/encoder/enc_vp8_tokens.c`.
 
 Goal: support segmentation to allocate bits where needed.
 
-Implement:
+Implemented:
 
-- At first: two segments (flat vs detailed), chosen by variance threshold
-- Segment-level quant deltas
+- Split macroblocks into smoother and textured groups at the frame mean of
+  their local luma activity (area-weighted variance of their visible 4×4
+  blocks). The smoother group gets a finer quantizer and the textured
+  group a coarser one, by up to four VP8 quantizer indices.
+- Apply segment quantizer deltas in RDO and signal the same deltas and map in
+  partition zero. Uniform maps and endpoints without room for symmetric
+  deltas stay unsegmented. The loopfilter continues to use the frame level.
 
 Tests:
 
-- Deterministic segmentation map dumps
-- No decode failures; metric improvements on mixed-detail images
+- The Commons oracle suite checks both segment IDs and quantizer deltas via
+  `-dump_mb`, deterministic encoded bytes, and exact pixels against `dwebp`
+  and the streaming decoder. See [encoder.md](encoder.md) for quality results.
 
 ### M12 — Token partitions > 1
 

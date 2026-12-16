@@ -25,5 +25,6 @@ encoder src/encoder/enc_quality_table.c
 encoder src/encoder/enc_vp8_tokens.c
 encoder src/encoder/enc_loopfilter.c
 encoder src/encoder/enc_recon.c
+encoder src/encoder/enc_segmentation.c
 encoder src/encoder/enc_bool.c
 encoder src/encoder/enc_riff.c

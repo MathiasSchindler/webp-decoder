@@ -86,6 +86,8 @@ supported. **Alpha is ignored**, so composite transparent images before
 encoding if the background matters. Output is always lossy and opaque.
 The default `bpred-rdo` mode enables deblocking; use `--no-loopfilter`
 to disable it. Other modes keep filtering off unless `--loopfilter` is set.
+Use `--segmentation` with `bpred-rdo` to try variance-based macroblock
+quantization. It is off by default.
 
 ## Further reading
 

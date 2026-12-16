@@ -4,6 +4,7 @@
 
 #include "common/fmt.h"
 #include "encoder/enc_png.h"
+#include "encoder/enc_quant.h"
 #include "encoder/enc_riff.h"
 #include "encoder/enc_rgb_to_yuv.h"
 #include "encoder/enc_vp8_tokens.h"
@@ -20,7 +21,7 @@ typedef enum {
 static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "Usage: ");
 	fmt_write_str(OS_STDERR, argv0);
-	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter|--no-loopfilter] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
+	fmt_write_str(OS_STDERR, " [--q <0..100>] [--mode <bpred|bpred-rdo|i16|dc>] [--loopfilter|--no-loopfilter] [--segmentation] [--token-probs <default|adaptive|adaptive2>] [--mb-skip] [--bpred-rdo-lambda-mul N] [--bpred-rdo-lambda-div N] [--bpred-rdo-rate <proxy|entropy|dry-run>] [--bpred-rdo-signal <proxy|entropy>] [--bpred-rdo-quant <default|ac-deadzone>] [--bpred-rdo-ac-deadzone N] [--bpred-rdo-qscale-y-ac N] [--bpred-rdo-qscale-uv-ac N] [--bpred-rdo-satd-prune-k N] <in.png> <out.webp>\n"
 	                 "\n"
 	                 "Standalone VP8 keyframe (lossy) encoder producing a simple WebP container.\n"
 	                 "\n"
@@ -29,6 +30,7 @@ static void usage(const char* argv0) {
 	                 "  --mode <bpred|bpred-rdo|i16|dc>  Intra mode strategy. Default: bpred-rdo\n"
 	                 "  --loopfilter | --lf    Enable deblocking (default for bpred-rdo)\n"
 	                 "  --no-loopfilter      Disable deblocking\n"
+	                 "  --segmentation       Enable variance-based quantization (bpred-rdo only)\n"
 	                 "  --token-probs <default|adaptive|adaptive2>  Emit coefficient token prob updates. Default: adaptive\n"
 	                 "  --mb-skip              Experimental: signal mb_skip_coeff and omit tokens for all-zero MBs\n"
 	                 "  --bpred-rdo-lambda-mul N  Tune bpred-rdo: multiply lambda(qindex) by N (default 10)\n"
@@ -87,6 +89,7 @@ int main(int argc, char** argv) {
 	int quality = 75;
 	int loopfilter_override = -1;
 	int enable_mb_skip = 0;
+	int enable_segmentation = 0;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
 	int bpred_rdo_lambda_mul = 10;
@@ -131,6 +134,11 @@ int main(int argc, char** argv) {
 		}
 		if (strcmp(argv[argi], "--mb-skip") == 0) {
 			enable_mb_skip = 1;
+			argi += 1;
+			continue;
+		}
+		if (strcmp(argv[argi], "--segmentation") == 0) {
+			enable_segmentation = 1;
 			argi += 1;
 			continue;
 		}
@@ -269,6 +277,10 @@ int main(int argc, char** argv) {
 		usage(argv[0]);
 		return 2;
 	}
+	if (enable_segmentation && mode != ENC_MODE_BPRED_RDO) {
+		fmt_write_str(OS_STDERR, "error: --segmentation requires --mode bpred-rdo\n");
+		return 2;
+	}
 	const char* in_path = argv[argi++];
 	const char* out_path = argv[argi++];
 
@@ -293,6 +305,16 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+
+	EncVp8Segmentation segments = {0};
+	if (enable_segmentation &&
+	    enc_vp8_segmentation_from_luma(&yuv, enc_vp8_qindex_from_quality_libwebp(quality), &segments) != 0) {
+		write_path_error(in_path, "segmentation failed");
+		enc_yuv420_free(&yuv);
+		enc_png_free(&img);
+		return 1;
+	}
+	const EncVp8Segmentation* segmentation = segments.ids ? &segments : NULL;
 
 	uint8_t* y_modes = NULL;
 	size_t y_modes_count = 0;
@@ -342,6 +364,7 @@ int main(int argc, char** argv) {
 		                                       &coeffs,
 		                                       &coeffs_count,
 									   &qindex,
+									   segmentation,
 									   &tuning);
 	} else {
 		rc = enc_vp8_encode_bpred_uv_sad_inloop(&yuv,
@@ -358,6 +381,7 @@ int main(int argc, char** argv) {
 	}
 	if (rc != 0) {
 		write_path_error(in_path, "VP8 analysis/quant/recon failed");
+		free(segments.ids);
 		free(coeffs);
 		free(uv_modes);
 		free(b_modes);
@@ -370,149 +394,28 @@ int main(int argc, char** argv) {
 	uint8_t* vp8 = NULL;
 	size_t vp8_size = 0;
 	const int enable_loopfilter = loopfilter_override < 0 ? mode == ENC_MODE_BPRED_RDO : loopfilter_override;
+	EncVp8LoopFilterParams filter;
+	const EncVp8LoopFilterParams* lf = NULL;
 	if (enable_loopfilter) {
-		EncVp8LoopFilterParams lf;
-		enc_vp8_loopfilter_from_qindex(qindex, &lf);
-		if (mode == ENC_MODE_DC) {
-			rc = enc_vp8_build_keyframe_dc_coeffs_ex(img.width,
-			                                     img.height,
-			                                     qindex,
-			                                     0,
-			                                     0,
-			                                     0,
-			                                     0,
-			                                     0,
-			                                     &lf,
-			                                     coeffs,
-			                                     coeffs_count,
-			                                     &vp8,
-			                                     &vp8_size);
-		} else if (mode == ENC_MODE_I16) {
-			rc = enc_vp8_build_keyframe_i16_coeffs_ex(img.width,
-			                                      img.height,
-			                                      qindex,
-			                                      0,
-			                                      0,
-			                                      0,
-			                                      0,
-			                                      0,
-			                                      y_modes,
-			                                      uv_modes,
-			                                      &lf,
-			                                      coeffs,
-			                                      coeffs_count,
-			                                      &vp8,
-			                                      &vp8_size);
-		} else {
-			if (token_probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT) {
-				rc = enc_vp8_build_keyframe_intra_coeffs_ex(img.width,
-											img.height,
-											qindex,
-											0,
-											0,
-											0,
-											0,
-											0,
-										enable_mb_skip,
-											y_modes,
-											uv_modes,
-											b_modes,
-											&lf,
-											coeffs,
-											coeffs_count,
-											&vp8,
-											&vp8_size);
-			} else {
-				rc = enc_vp8_build_keyframe_intra_coeffs_ex_probs(img.width,
-												img.height,
-												qindex,
-												0,
-												0,
-												0,
-												0,
-												0,
-											enable_mb_skip,
-												y_modes,
-												uv_modes,
-												b_modes,
-												&lf,
-												token_probs_mode,
-												coeffs,
-												coeffs_count,
-												&vp8,
-												&vp8_size);
-			}
-		}
-	} else {
-		if (mode == ENC_MODE_DC) {
-			rc = enc_vp8_build_keyframe_dc_coeffs(img.width,
-			                                  img.height,
-			                                  qindex,
-			                                  0,
-			                                  0,
-			                                  0,
-			                                  0,
-			                                  0,
-			                                  coeffs,
-			                                  coeffs_count,
-			                                  &vp8,
-			                                  &vp8_size);
-		} else if (mode == ENC_MODE_I16) {
-			rc = enc_vp8_build_keyframe_i16_coeffs(img.width,
-			                                   img.height,
-			                                   qindex,
-			                                   0,
-			                                   0,
-			                                   0,
-			                                   0,
-			                                   0,
-			                                   y_modes,
-			                                   uv_modes,
-			                                   coeffs,
-			                                   coeffs_count,
-			                                   &vp8,
-			                                   &vp8_size);
-		} else {
-			if (token_probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT) {
-				rc = enc_vp8_build_keyframe_intra_coeffs_ex(img.width,
-										img.height,
-										qindex,
-										0,
-										0,
-										0,
-										0,
-										0,
-										enable_mb_skip,
-										y_modes,
-										uv_modes,
-										b_modes,
-										/*lf=*/NULL,
-										coeffs,
-										coeffs_count,
-										&vp8,
-										&vp8_size);
-			} else {
-				rc = enc_vp8_build_keyframe_intra_coeffs_ex_probs(img.width,
-												img.height,
-												qindex,
-												0,
-												0,
-												0,
-												0,
-												0,
-											enable_mb_skip,
-												y_modes,
-												uv_modes,
-												b_modes,
-												/*lf=*/NULL,
-												token_probs_mode,
-												coeffs,
-												coeffs_count,
-												&vp8,
-												&vp8_size);
-			}
-		}
+		enc_vp8_loopfilter_from_qindex(qindex, &filter);
+		lf = &filter;
 	}
+	if (mode == ENC_MODE_DC) {
+		rc = enc_vp8_build_keyframe_dc_coeffs_ex(img.width, img.height, qindex,
+		                                        0, 0, 0, 0, 0, lf,
+		                                        coeffs, coeffs_count, &vp8, &vp8_size);
+	} else if (mode == ENC_MODE_I16) {
+		rc = enc_vp8_build_keyframe_i16_coeffs_ex(img.width, img.height, qindex,
+		                                         0, 0, 0, 0, 0, y_modes, uv_modes, lf,
+		                                         coeffs, coeffs_count, &vp8, &vp8_size);
+	} else {
+		rc = enc_vp8_build_keyframe_intra_coeffs_ex_probs(img.width, img.height, qindex,
+		                                                 0, 0, 0, 0, 0, enable_mb_skip,
+		                                                 y_modes, uv_modes, b_modes, lf,
+		                                                 token_probs_mode, segmentation,
+		                                                 coeffs, coeffs_count, &vp8, &vp8_size);
+	}
+	free(segments.ids);
 
 	if (rc != 0 || !vp8 || vp8_size == 0) {
 		write_path_error(in_path, "VP8 bitstream build failed");

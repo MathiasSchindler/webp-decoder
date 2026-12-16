@@ -129,12 +129,8 @@ int enc_vp8_encode_bpred_uv_sad_inloop(const EncYuv420Image* yuv,
 								 size_t* coeffs_count_out,
 								 uint8_t* qindex_out);
 
-// Experimental: like enc_vp8_encode_bpred_uv_sad_inloop(), but chooses modes
-// using a quantization-aware distortion estimate.
-//
-// For each candidate predictor mode, it runs ftransform -> quantize -> dequant
-// -> inverse transform, reconstructs pixels, and scores SSE vs original.
-// This is an RDO-lite distortion term (no explicit rate term yet).
+// Chooses modes using reconstructed distortion and the selected rate estimator.
+// Optional segmentation must match the IDs and quantizer deltas written to VP8.
 int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 				 int quality,
 			 EncVp8TokenProbsMode token_probs_mode,
@@ -147,6 +143,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 				 int16_t** coeffs_out,
 				 size_t* coeffs_count_out,
 				 uint8_t* qindex_out,
+				 const EncVp8Segmentation* segmentation,
 				 const EncBpredRdoTuning* tuning);
 
 #ifdef __cplusplus

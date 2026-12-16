@@ -905,6 +905,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 								  int16_t** coeffs_out,
 								  size_t* coeffs_count_out,
 								  uint8_t* qindex_out,
+								  const EncVp8Segmentation* segmentation,
 								  const EncBpredRdoTuning* tuning);
 
 int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
@@ -919,6 +920,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 					 int16_t** coeffs_out,
 					 size_t* coeffs_count_out,
 					 uint8_t* qindex_out,
+					 const EncVp8Segmentation* segmentation,
 					 const EncBpredRdoTuning* tuning) {
 	int rate_mode = 0;
 	if (tuning) rate_mode = (int)tuning->rate_mode;
@@ -947,6 +949,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                               &c1,
 	                                               &c1n,
 	                                               &q1,
+	                                               segmentation,
 	                                               tuning);
 	if (rc != 0) return rc;
 
@@ -991,6 +994,7 @@ int enc_vp8_encode_bpred_uv_rdo_inloop(const EncYuv420Image* yuv,
 	                                             coeffs_out,
 	                                             coeffs_count_out,
 	                                             qindex_out,
+	                                             segmentation,
 	                                             tuning);
 }
 
@@ -1651,6 +1655,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							 int16_t** coeffs_out,
 							 size_t* coeffs_count_out,
 							 uint8_t* qindex_out,
+							 const EncVp8Segmentation* segmentation,
 							 const EncBpredRdoTuning* tuning) {
 	// This largely mirrors enc_vp8_encode_bpred_uv_sad_inloop(), but chooses
 	// predictor modes using a quantization-aware distortion estimate:
@@ -1686,6 +1691,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 		errno = EOVERFLOW;
 		return -1;
 	}
+	if (!enc_vp8_segmentation_valid(segmentation, mb_total)) {
+		errno = EINVAL;
+		return -1;
+	}
 
 	uint8_t* y_modes = (uint8_t*)malloc((size_t)mb_total);
 	uint8_t* uv_modes = (uint8_t*)malloc((size_t)mb_total);
@@ -1718,11 +1727,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	}
 
 	const int qindex = enc_vp8_qindex_from_quality_libwebp(quality);
-	EncVp8QuantFactors qf;
-	enc_vp8_quant_factors_from_qindex(qindex, 0, 0, 0, 0, 0, &qf);
-	*qindex_out = (uint8_t)qf.qindex;
-
-	EncVp8QuantFactors quant = qf;
+	*qindex_out = (uint8_t)qindex;
 	uint32_t lambda_mul = 1;
 	uint32_t lambda_div = 1;
 	int rate_mode = 0;
@@ -1743,13 +1748,25 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 		quant_mode = (tuning->quant_mode == 1) ? 1 : 0;
 		ac_deadzone_pct = tuning->ac_deadzone_pct;
 		satd_prune_k = tuning->satd_prune_k;
-		// Bias coefficient selection only; reconstruction must match the frame's quantizers.
-		quant.y1_dc = rdo_scale_step_pct(qf.y1_dc, tuning->qscale_y_dc_pct);
-		quant.y2_dc = rdo_scale_step_pct(qf.y2_dc, tuning->qscale_y_dc_pct);
-		quant.y1_ac = rdo_scale_step_pct(qf.y1_ac, tuning->qscale_y_ac_pct);
-		quant.y2_ac = rdo_scale_step_pct(qf.y2_ac, tuning->qscale_y_ac_pct);
-		quant.uv_dc = rdo_scale_step_pct(qf.uv_dc, tuning->qscale_uv_dc_pct);
-		quant.uv_ac = rdo_scale_step_pct(qf.uv_ac, tuning->qscale_uv_ac_pct);
+	}
+	EncVp8QuantFactors recon_factors[ENC_VP8_SEGMENT_COUNT];
+	EncVp8QuantFactors quant_factors[ENC_VP8_SEGMENT_COUNT];
+	const int segment_count = segmentation ? ENC_VP8_SEGMENT_COUNT : 1;
+	for (int i = 0; i < segment_count; i++) {
+		const int q = qindex + (segmentation ? segmentation->dq[i] : 0);
+		EncVp8QuantFactors qf;
+		enc_vp8_quant_factors_from_qindex(q, 0, 0, 0, 0, 0, &qf);
+		recon_factors[i] = qf;
+		if (tuning) {
+			// Scale coefficient selection, never the signaled reconstruction steps.
+			qf.y1_dc = rdo_scale_step_pct(qf.y1_dc, tuning->qscale_y_dc_pct);
+			qf.y2_dc = rdo_scale_step_pct(qf.y2_dc, tuning->qscale_y_dc_pct);
+			qf.y1_ac = rdo_scale_step_pct(qf.y1_ac, tuning->qscale_y_ac_pct);
+			qf.y2_ac = rdo_scale_step_pct(qf.y2_ac, tuning->qscale_y_ac_pct);
+			qf.uv_dc = rdo_scale_step_pct(qf.uv_dc, tuning->qscale_uv_dc_pct);
+			qf.uv_ac = rdo_scale_step_pct(qf.uv_ac, tuning->qscale_uv_ac_pct);
+		}
+		quant_factors[i] = qf;
 	}
 
 	const uint32_t uv_w = (w + 1u) >> 1;
@@ -1780,6 +1797,9 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			const uint32_t ux0 = mbx * 8u;
 			const uint32_t uy0 = mby * 8u;
 			const size_t mb_index = (size_t)mby * (size_t)mb_cols + (size_t)mbx;
+			const unsigned segment = segmentation ? segmentation->ids[mb_index] : 0;
+			const EncVp8QuantFactors qf = recon_factors[segment];
+			const EncVp8QuantFactors quant = quant_factors[segment];
 			y_modes[mb_index] = 4; // B_PRED
 
 			// --- UV (8x8) mode selection (quantization-aware SSE) ---

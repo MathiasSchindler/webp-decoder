@@ -67,6 +67,33 @@ With filtering held fixed on 27 paired encodes (all nine prepared inputs
 at `-q 40, 75, 90`), the output was byte-identical and total encode time
 fell from 117.2 s to 111.6 s, about 5% faster.
 
+## December 2026: opt-in quantizer segmentation
+
+`--segmentation` splits macroblocks at the mean local luma activity and
+uses finer quantizers for smoother regions. The activity measure averages
+the variance inside visible 4×4 blocks so that broad contrast changes do
+not dominate. At most four qindex steps separate either segment from the
+frame quantizer. RDO and the VP8 bitstream use the same segment deltas.
+
+The following comparisons used the six prepared Commons PNGs at 320 and
+896 pixels, the default filtered `bpred-rdo` mode, and paired
+`-q 30, 55, 75, 90` encodes with segmentation off and on. Both decoders
+produced identical pixels; RGB PSNR and luma SSIM were measured against the
+original PNG on a shared portion of each rate–distortion curve.
+
+| Allocation policy | Bytes at matched SSIM | RGB PSNR at matched bytes |
+|---|---:|---:|
+| Whole-macroblock variance, finer details by 8 qindex steps | +17.6% | -0.31 dB |
+| Whole-macroblock variance, finer smooth regions by 8 steps | -0.1% | -0.36 dB |
+| Local 4×4 variance, finer smooth regions by 4 steps | -1.5% | -0.05 dB |
+
+On the three held-out 1920-pixel versions (`-q 35, 65, 90`), the gentler
+policy used **0.5% fewer bytes at matched SSIM** but lost **0.12 dB RGB
+PSNR** at matched size. The harbour photo saved 4.9% at matched SSIM;
+the bird and chalk photos needed 2.6% and 0.9% more bytes, respectively.
+The option stays off by default because the gains vary by image and do
+not carry over to RGB PSNR.
+
 ## Historical baseline and tuning
 
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "enc_loopfilter.h"
+#include "enc_segmentation.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -164,6 +165,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
                                                  const uint8_t* b_modes,
                                                  const EncVp8LoopFilterParams* lf,
                                                  EncVp8TokenProbsMode probs_mode,
+                                                 const EncVp8Segmentation* segmentation,
                                                  const int16_t* coeffs,
                                                  size_t coeffs_count,
                                                  uint8_t** out_payload,

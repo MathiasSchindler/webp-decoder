@@ -104,6 +104,8 @@ def check_commons(cases, decoder, encoder, dwebp):
             run(encoder, png, encoded)
             compare_oracle(encoded, width, height, decoder, dwebp, actual, oracle, source=png)
             encode_checks += 1
+        png, _, width, height = cases[0]
+        check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
     print(f"Commons oracle checks passed: {decode_checks} decoder fixtures, {encode_checks} encoder round trips")
 
 
@@ -113,6 +115,35 @@ def compare_oracle(webp, width, height, decoder, dwebp, actual, oracle, source=N
     pixels = actual.read_bytes()
     check_ppm(pixels, width, height, source or webp)
     require(pixels == oracle.read_bytes(), f"{source or webp}: decoder pixels differ from dwebp")
+
+
+def check_segmentation(png, width, height, decoder, encoder, dwebp, scratch):
+    encoded = scratch / "segmented.webp"
+    repeat = scratch / "segmented-repeat.webp"
+    run(encoder, "--segmentation", png, encoded)
+    run(encoder, "--segmentation", png, repeat)
+    require(encoded.read_bytes() == repeat.read_bytes(), f"{png}: segmented output is not deterministic")
+
+    mb_count = ((width + 15) // 16) * ((height + 15) // 16)
+    ids = set()
+    for i in range(17):
+        stdout, _ = run(decoder, "-dump_mb", encoded, str(i * (mb_count - 1) // 16))
+        require(b"  segmentation_enabled: 1\n" in stdout, f"{png}: segmentation is missing")
+        require(b"  segmentation_abs:     0\n" in stdout, f"{png}: segmentation must use quantizer deltas")
+        delta = re.search(rb"(?m)^  seg_quant_idx:[ \t]+(-?\d+) (-?\d+) 0 0$", stdout)
+        require(delta and int(delta[1]) != int(delta[2]), f"{png}: expected two different quantizer deltas")
+        segment = re.search(rb"(?m)^  segment_id:[ \t]+([01])$", stdout)
+        require(segment, f"{png}: invalid macroblock segment")
+        ids.add(int(segment[1]))
+        if ids == {0, 1}:
+            break
+    require(ids == {0, 1}, f"{png}: expected both macroblock segments")
+
+    actual = scratch / "segmented.ppm"
+    compare_oracle(encoded, width, height, decoder, dwebp, actual, scratch / "segmented-oracle.ppm", source=png)
+    streamed, _ = run(decoder, "-ppm-stream", encoded)
+    require(streamed == actual.read_bytes(), f"{png}: segmented streaming pixels differ")
+    print(f"Segmentation check passed ({png.name}): both segments, deterministic output, oracle and streaming parity")
 
 
 def check_loopfilter(decoder, webp, enabled):

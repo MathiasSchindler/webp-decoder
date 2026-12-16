@@ -1,0 +1,38 @@
+#pragma once
+
+#include "enc_rgb_to_yuv.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { ENC_VP8_SEGMENT_COUNT = 2 };
+
+typedef struct {
+	uint8_t* ids;
+	size_t count;
+	int8_t dq[ENC_VP8_SEGMENT_COUNT];
+	uint8_t prob_flat;
+} EncVp8Segmentation;
+
+// The caller frees ids. An empty map means no useful split or quantizer delta.
+int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out);
+
+static inline int enc_vp8_segmentation_valid(const EncVp8Segmentation* seg, size_t count) {
+	if (!seg) return 1;
+	if (!seg->ids || seg->count != count || seg->prob_flat == 0) return 0;
+	for (int i = 0; i < ENC_VP8_SEGMENT_COUNT; i++) {
+		if (seg->dq[i] < -127) return 0;
+	}
+	for (size_t i = 0; i < count; i++) {
+		if (seg->ids[i] >= ENC_VP8_SEGMENT_COUNT) return 0;
+	}
+	return 1;
+}
+
+#ifdef __cplusplus
+}
+#endif
