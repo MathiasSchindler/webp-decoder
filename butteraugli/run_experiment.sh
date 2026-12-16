@@ -14,7 +14,7 @@ usage() {
 Usage: butteraugli/run_experiment.sh [options]
 
 Options:
-  --input <path>         Input image (jpg/png). Default: images/05924.jpg
+  --input <path>         Input image (jpg/png). Default: images/commons/originals/baya-weaver.jpg
   --max-dim <N>          Downscale so max(width,height) <= N. Default: 512
   --qualities <csv|A..B>  Quality list (comma-separated) or inclusive range A..B. Default: 0..100
   --our-modes <csv>      Our encoder modes. Default: bpred-rdo
@@ -29,7 +29,7 @@ Env vars:
 EOF
 }
 
-INPUT_REL="images/05924.jpg"
+INPUT_REL="images/commons/originals/baya-weaver.jpg"
 MAX_DIM=512
 QUALITIES_CSV="0..100"
 OUR_MODES_CSV="bpred-rdo"
@@ -51,10 +51,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-mkdir -p "$WEBP_DIR" "$PNG_DIR" "$LOG_DIR" "$RES_DIR"
-
-ENCODER_BIN="${ROOT_DIR}/encoder"
-DECODER_BIN="${ROOT_DIR}/decoder"
+ENCODER_BIN="${ROOT_DIR}/build/encoder"
+DECODER_BIN="${ROOT_DIR}/build/decoder"
 BA_BIN="${ROOT_DIR}/butteraugli_nolibc_png"
 
 for bin in "$ENCODER_BIN" "$DECODER_BIN" "$BA_BIN"; do
@@ -71,8 +69,11 @@ if [[ "$INPUT_PATH" != /* ]]; then
 fi
 if [[ ! -f "$INPUT_PATH" ]]; then
   echo "error: input not found: $INPUT_PATH" >&2
+  echo "hint: run 'python3 scripts/prepare_commons_corpus.py --fetch-only' or pass --input" >&2
   exit 2
 fi
+
+mkdir -p "$WEBP_DIR" "$PNG_DIR" "$LOG_DIR" "$RES_DIR"
 
 # Resolve cwebp/dwebp
 CWEBP_BIN=""

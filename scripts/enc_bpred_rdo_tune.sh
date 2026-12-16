@@ -33,16 +33,10 @@ if [ "$#" -gt 0 ]; then
 		die "no input images (pass files or a directory containing .jpg/.png)"
 	fi
 else
-	# Small mixed corpus:
-	# - Natural photos: commons
-	# - A couple of structured/graphics-heavy images: testimages
-	images=(
-		"images/commons/crane.jpg"
-		"images/commons/penguin.jpg"
-		"images/commons/antpilla.jpg"
-		"images/testimages/png/whale.png"
-		"images/testimages/png/w3c_home_256.png"
-	)
+	shopt -s nullglob
+	images=(images/commons/originals/*.jpg)
+	[ "${#images[@]}" -ne 0 ] || die "no Commons originals; run python3 scripts/prepare_commons_corpus.py --fetch-only or pass input files"
+	images+=("images/testimages/png/checker_432x384.png" "images/testimages/png/xygrad_448x400.png")
 fi
 
 run_one() {

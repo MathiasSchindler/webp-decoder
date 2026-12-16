@@ -4,11 +4,11 @@ This folder is a self-contained experiment runner to compare WebP encodes agains
 
 It will:
 
-1. Convert `images/05924.jpg` → a reference `out/reference.png` (optionally downscaled).
+1. Convert the selected input to a reference `out/reference.png` (optionally downscaled).
 2. Encode reference PNG to WebP using:
-   - this repo’s `./encoder`
+   - this repo’s `build/encoder`
    - libwebp’s `cwebp` (optional)
-3. Decode WebP back to PNG using this repo’s `./decoder`.
+3. Decode WebP back to PNG using this repo’s `build/decoder`.
 4. Score each decoded PNG vs reference using `./butteraugli_nolibc_png`.
 
 ## Run
@@ -16,6 +16,7 @@ It will:
 From repo root:
 
 ```sh
+python3 scripts/prepare_commons_corpus.py --fetch-only
 ./butteraugli/run_experiment.sh
 ```
 
@@ -23,6 +24,8 @@ Defaults:
 
 - Sweeps `-q` from `0..100` for both `encoder` and `cwebp`
 - Downscales input to `--max-dim 512`
+- Uses the [Commons corpus](../images/README.md) photo `baya-weaver.jpg`
+  by default; `--input <path>` selects a different JPEG or PNG.
 
 Common knobs:
 

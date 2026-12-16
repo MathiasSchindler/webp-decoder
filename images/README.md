@@ -1,0 +1,54 @@
+# Test image corpus
+
+The checked-in synthetic fixtures (including checkerboards, solids, gradients,
+and macroblock-boundary patterns) are for offline regression tests. The
+optional photo corpus is generated locally: this repository does not ship its
+originals or derivatives. The legacy `firework`, `reverend`, and `whale`
+PNG/WebP pairs were also removed. The provenance of the remaining legacy
+fixtures has not been audited here.
+
+## Recreate the Wikimedia Commons corpus
+
+Run from the repository root with Python 3.8+, ImageMagick 7 (`magick`) and
+libwebp's `cwebp` on `PATH`:
+
+```sh
+python3 scripts/prepare_commons_corpus.py
+```
+
+Use `python` instead of `python3` if that's how Python is installed. No image
+tools are needed for `--fetch-only`. When you already have the originals,
+`--offline` verifies and uses them without making network requests.
+With `--out-dir PATH` you can put the corpus on another drive; the default is
+the Git-ignored `images/commons/` directory:
+
+| Output | Contents |
+|---|---|
+| `originals/<id>.jpg` | Original Wikimedia Commons downloads, checked against pinned byte lengths and SHA-256 hashes |
+| `prepared/<id>-le{320,896,1920}.png` | Auto-oriented RGB8 sRGB images, resized with Lanczos to fit the long-edge limit without upscaling or cropping, with metadata stripped |
+| `generated-webp/<id>-le<edge>-q<quality>.webp` | Simple lossy WebP at qualities 20, 40, 60 and 80, using `cwebp -m 4` and no metadata |
+| `provenance.json` | Source and attribution records, tool versions, preparation settings and hashes of the generated files |
+
+The checked-in [source manifest](commons-sources.json) pins the original bytes
+independently of tool versions. To reproduce derivative bytes, use the same
+ImageMagick and libwebp builds as the run you are comparing and compare the
+generated hashes; the same options alone do not guarantee identical bytes
+across tool builds.
+
+## Attribution
+
+The [source records in AVIF2](https://github.com/MathiasSchindler/avif2-experiment/tree/2893d0499173cd1a74287e915baa1efa64e0a264/images/sources/commons)
+provided the reviewed Commons revisions and original-file hashes. The local
+manifest identifies the title, author, source, credit line and license for each
+image:
+
+| Image | Creator | License |
+|---|---|---|
+| [Baya Weaver in Bhigwan August 2025 by Tisha Mukherjee 04](https://commons.wikimedia.org/w/index.php?oldid=1260205636) | Tisha Mukherjee | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Hong Kong Harbour Night 2019-06-11](https://commons.wikimedia.org/w/index.php?oldid=1234814215) | Benh LIEU SONG | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Pastellkreide -- 2025 -- 8665](https://commons.wikimedia.org/w/index.php?oldid=1249763715) | Dietmar Rabich | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+
+The project's CC0 dedication does not apply to these photos. If you share
+generated images, retain the applicable attribution and license, and identify
+the resizing and encoding as modifications. The generated `provenance.json`
+records those changes and links each output to its source.

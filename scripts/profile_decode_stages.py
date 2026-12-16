@@ -326,16 +326,17 @@ def load_corpus(root: Path, decoder: str, args: argparse.Namespace) -> tuple[lis
         for pattern in args.webp_glob:
             paths.extend(root.glob(pattern))
         source = "custom glob: " + ", ".join(args.webp_glob)
-        manifest_items: list[CorpusItem] = []
     else:
-        manifest = root / "build/profile/commons-decoder-benchmark/conversion_manifest.csv"
-        manifest_items = load_manifest(root, manifest) if manifest.exists() else []
-        if args.corpus in ("auto", "commons") and manifest_items:
-            return sorted(manifest_items, key=lambda item: str(item.path)), rel(root, manifest)
+        paths = []
         if args.corpus in ("auto", "commons"):
             paths = sorted((root / "images/commons/generated-webp").glob("*.webp"))
             source = "images/commons/generated-webp/*.webp"
-        else:
+            if not paths:
+                manifest = root / "build/profile/commons-decoder-benchmark/conversion_manifest.csv"
+                manifest_items = load_manifest(root, manifest) if manifest.exists() else []
+                if manifest_items:
+                    return sorted(manifest_items, key=lambda item: str(item.path)), rel(root, manifest)
+        if args.corpus == "images" or (args.corpus == "auto" and not paths):
             paths = sorted((root / "images").glob("**/*.webp"))
             source = "images/**/*.webp"
 

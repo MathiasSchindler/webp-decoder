@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "long_edges": [320, 896, 1920],
+  "qualities": [20, 40, 60, 80],
+  "sources": [
+    {
+      "id": "baya-weaver",
+      "title": "Baya Weaver in Bhigwan August 2025 by Tisha Mukherjee 04",
+      "creator": "Tisha Mukherjee",
+      "creator_url": "https://commons.wikimedia.org/wiki/User:Tisha_Mukherjee",
+      "attribution": "Tisha Mukherjee",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Baya_Weaver_in_Bhigwan_August_2025_by_Tisha_Mukherjee_04.jpg",
+      "reviewed_revision": "https://commons.wikimedia.org/w/index.php?oldid=1260205636",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ee/Baya_Weaver_in_Bhigwan_August_2025_by_Tisha_Mukherjee_04.jpg",
+      "bytes": 2909038,
+      "sha256": "376aaf85243f1e8186e82203440f6c18a96213138bf949d381daef5a4effe6d1",
+      "width": 3162,
+      "height": 2108
+    },
+    {
+      "id": "hong-kong-harbour-night",
+      "title": "Hong Kong Harbour Night 2019-06-11",
+      "creator": "Benh LIEU SONG",
+      "creator_url": "https://commons.wikimedia.org/wiki/User:Benh",
+      "attribution": "Benh LIEU SONG",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Hong_Kong_Harbour_Night_2019-06-11.jpg",
+      "reviewed_revision": "https://commons.wikimedia.org/w/index.php?oldid=1234814215",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a4/Hong_Kong_Harbour_Night_2019-06-11.jpg",
+      "bytes": 12162479,
+      "sha256": "0bbcc45370d2e639cc38f8d0d38d5385f1630a441e709cd6aa59e4196086e03d",
+      "width": 10439,
+      "height": 4936
+    },
+    {
+      "id": "pastel-chalks",
+      "title": "Pastellkreide -- 2025 -- 8665",
+      "creator": "Dietmar Rabich",
+      "creator_url": "https://commons.wikimedia.org/wiki/User:XRay",
+      "attribution": "Dietmar Rabich / Wikimedia Commons / \"Pastellkreide -- 2025 -- 8665\" / CC BY-SA 4.0",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Pastellkreide_--_2025_--_8665.jpg",
+      "reviewed_revision": "https://commons.wikimedia.org/w/index.php?oldid=1249763715",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/92/Pastellkreide_--_2025_--_8665.jpg",
+      "bytes": 25106351,
+      "sha256": "211b591090fb58c7db51547d6e89c461db52c51574f14a8f20269f5555dea999",
+      "width": 6720,
+      "height": 4480
+    }
+  ]
+}

@@ -4,6 +4,10 @@ Date: 2026-01-09
 
 Goal: systematically improve our encoder’s **rate–distortion** performance, measured by our in-repo **PSNR/SSIM** tool, and compared against **libwebp (cwebp)**.
 
+The historical results below used older local photo sets. For new runs, use
+the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
+different corpora are not directly comparable.
+
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):
 
 ```
@@ -67,10 +71,8 @@ Reference = libwebp `cwebp -q Q` (via the harness).
 
 - Corpus A (commons-hq, photos): `images/commons-hq/*.jpg` is optional local
   data, not a checked-in fixture.
-- Corpus B (commons “micro”, 3 classic images):
-   - `images/commons/antpilla.jpg`
-   - `images/commons/crane.jpg`
-   - `images/commons/penguin.jpg`
+- Corpus B (Commons micro, three photos): `images/commons/originals/*.jpg`.
+  Prepare it with `python3 scripts/prepare_commons_corpus.py --fetch-only`.
 
 ### Standard cwebp comparison commands
 
@@ -95,8 +97,7 @@ Commons micro (3):
 LIBWEBP_BIN_DIR="$HOME/libwebp/examples" \
    JOBS=8 SIZES="512 1024" QS="40 60 80" \
    MODE=bpred-rdo OURS_FLAGS="--loopfilter" \
-   ./scripts/enc_vs_cwebp_quality.sh \
-   images/commons/antpilla.jpg images/commons/crane.jpg images/commons/penguin.jpg | tail -n 40
+   ./scripts/enc_vs_cwebp_quality.sh images/commons/originals/*.jpg | tail -n 40
 ```
 
 Optional: if you want an “old baseline path” comparison (not the default encoder behavior anymore), run the same but with `MODE=bpred`.
@@ -230,8 +231,7 @@ LIBWEBP_BIN_DIR="$HOME/libwebp/examples" \
   SIZES="256" \
   QS="40 60 80" \
   MODE=bpred \
-  ./scripts/enc_vs_cwebp_quality.sh \
-  images/commons/penguin.jpg images/commons/crane.jpg images/commons/antpilla.jpg \
+  ./scripts/enc_vs_cwebp_quality.sh images/commons/originals/*.jpg \
   | tail -n 30
 ```
 
@@ -242,7 +242,7 @@ LIBWEBP_BIN_DIR="$HOME/libwebp/examples" \
   SIZES="256 512 1024" \
   QS="10 20 30 40 50 60 70 80 90" \
   MODE=bpred \
-  ./scripts/enc_vs_cwebp_quality.sh images/commons/penguin.jpg images/commons/crane.jpg images/commons/antpilla.jpg
+  ./scripts/enc_vs_cwebp_quality.sh images/commons/originals/*.jpg
 ```
 
 ## Standard 512/1024px comparison (fixed corpora)
@@ -255,10 +255,7 @@ Fixed corpora:
   with IDs `00047`, `00068`, `00080`, `00087`, `00161`, `00165`, `00179`,
   `00188`, `00204`, `00209`, `00232`, and `00256`.
 
-- Micro corpus B (3 classic images):
-   - [images/commons/antpilla.jpg](images/commons/antpilla.jpg)
-   - [images/commons/crane.jpg](images/commons/crane.jpg)
-   - [images/commons/penguin.jpg](images/commons/penguin.jpg)
+- Micro corpus B: the three [pinned Commons originals](images/README.md).
 
 Standard commands:
 
@@ -267,8 +264,7 @@ JOBS=8 SIZES="512 1024" QS="40 60 80" MODE=bpred-rdo OURS_FLAGS="--loopfilter" \
    ./scripts/enc_vs_cwebp_quality.sh images/commons-hq/*.jpg | tail -n 40
 
 JOBS=8 SIZES="512 1024" QS="40 60 80" MODE=bpred-rdo OURS_FLAGS="--loopfilter" \
-   ./scripts/enc_vs_cwebp_quality.sh \
-   images/commons/antpilla.jpg images/commons/crane.jpg images/commons/penguin.jpg | tail -n 40
+   ./scripts/enc_vs_cwebp_quality.sh images/commons/originals/*.jpg | tail -n 40
 ```
 
 Recommended opt-in (single flag preset):
@@ -436,7 +432,7 @@ For each step/change:
 Fast inner-loop (runs both modes and prints both Overalls):
 
 ```sh
-./scripts/enc_bpred_rdo_tune.sh images/commons/crane.jpg
+./scripts/enc_bpred_rdo_tune.sh images/commons/originals/baya-weaver.jpg
 ```
 
 Broader (still small) micro-corpus:

@@ -90,6 +90,7 @@ encoding if the background matters. Output is always lossy and opaque.
 - [Feature proposals](features.md) and [encoder quality tuning](encoder.md)
 - [Benchmarks and profiling](performance.md)
 - [Validation tools](scripts/README.md) and [source layout](src/README.md)
+- [Test images and reproducible Commons photo corpus](images/README.md)
 
 The project is dedicated to the public domain under [CC0-1.0](LICENSE).
 Development has been human-directed, with substantial LLM assistance and

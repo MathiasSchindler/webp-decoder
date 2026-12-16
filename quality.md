@@ -117,7 +117,9 @@ psnr_rgb=<val> psnr_r=<val> psnr_g=<val> psnr_b=<val>
 
 For exploratory “ours vs libwebp” comparisons (not part of `make test`), use:
 
-- `scripts/enc_vs_cwebp_quality.sh images/commons/penguin.jpg images/commons/crane.jpg images/commons/antpilla.jpg`
+- Prepare the [Commons originals](images/README.md) with
+  `python3 scripts/prepare_commons_corpus.py --fetch-only`, then run
+  `scripts/enc_vs_cwebp_quality.sh images/commons/originals/*.jpg`.
 
 Defaults (override via env):
 

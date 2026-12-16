@@ -617,7 +617,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", default="build/profile/quality-size-matrix")
     parser.add_argument("--decoder", default="build/decoder")
-    parser.add_argument("--source-glob", action="append", default=["images/commons/*.jpg"])
+    parser.add_argument("--source-glob", action="append", help="source glob relative to the repository root")
     parser.add_argument("--qualities", default="0,10,20,30,40,50,60,70,80,90,100")
     parser.add_argument("--megapixels", default="0.25,0.5,1,2,4,8,16,32")
     parser.add_argument("--runs", type=int, default=3)
@@ -645,7 +645,11 @@ def main() -> int:
     qualities_f = parse_csv_floats(args.qualities)
     qualities = [quality_label(q) for q in qualities_f]
     mpix_values = parse_csv_floats(args.megapixels)
-    sources = identify_sources(args.source_glob)
+    sources = identify_sources(args.source_glob or ["images/commons/originals/*.jpg"])
+    if not sources:
+        print("error: no source images found; pass --source-glob or run "
+              "python3 scripts/prepare_commons_corpus.py --fetch-only", file=sys.stderr)
+        return 2
     helper = build_libwebp_helper(out_dir)
 
     variants: list[Variant] = []
