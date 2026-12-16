@@ -7,7 +7,7 @@
 
 #include <errno.h>
 
-#include "../arch/png_checksums.h"
+#include "png_checksums.h"
 #include "../common/os.h"
 #include "../vp8/vp8_yuv_rgb.h"
 

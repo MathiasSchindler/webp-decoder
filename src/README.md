@@ -37,6 +37,8 @@ This folder contains the decoder and encoder implementations, now organized by r
 
 Both build entry points use [sources.txt](sources.txt) for the portable
 translation units. Keep OS headers, system calls, and CPU intrinsics out of
-the codec and CLI sources; add implementations under `platform/` or `arch/`.
+the codec and CLI sources. Keep scalar reference implementations with the
+codec and put only CPU-specific kernels and their selection headers under
+`arch/`. The nolibc runtime lives under `platform/`.
 
 See [decoder performance](../performance.md) for build variants and profiling.

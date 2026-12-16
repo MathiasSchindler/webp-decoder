@@ -1,6 +1,21 @@
 #include "vp8_pred.h"
 
-#include "../arch/vp8_pred.h"
+#include "../arch/vp8_block.h"
+
+static inline uint8_t clamp255_i32(int32_t v) {
+	if (v < 0) return 0;
+	if (v > 255) return 255;
+	return (uint8_t)v;
+}
+
+static inline void bpred_tm(uint8_t* dst, uint32_t stride, const uint8_t* A, const uint8_t* L) {
+#if defined(ARCH_VP8_BLOCK)
+	arch_vp8_bpred_tm(dst, stride, A, L);
+#else
+	for (int r = 0; r < 4; r++)
+		for (int c = 0; c < 4; c++) dst[(uint32_t)r * stride + (uint32_t)c] = clamp255_i32((int32_t)L[r] + (int32_t)A[c] - (int32_t)A[-1]);
+#endif
+}
 
 static inline uint8_t avg3(uint8_t x, uint8_t y, uint8_t z) { return (uint8_t)((x + y + y + z + 2) >> 2); }
 static inline uint8_t avg2(uint8_t x, uint8_t y) { return (uint8_t)((x + y + 1) >> 1); }
@@ -20,7 +35,7 @@ void vp8_bpred4x4(uint8_t* dst, uint32_t stride, const uint8_t* A, const uint8_t
 			break;
 		}
 		case 1:
-			arch_vp8_bpred_tm(dst, stride, A, L);
+			bpred_tm(dst, stride, A, L);
 			break;
 		case 2: {
 			for (int c = 0; c < 4; c++) {

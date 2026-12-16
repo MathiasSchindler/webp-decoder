@@ -4,13 +4,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../arch/vp8_recon.h"
+#include "../arch/vp8_block.h"
 #include "vp8_loopfilter.h"
 #include "../vp8/vp8_pred.h"
 #include "../vp8/vp8_quant.h"
 #include "../vp8/vp8_transform.h"
 
 // --- Helpers ---
+
+static inline uint8_t clamp255_i32(int32_t v) {
+	if (v < 0) return 0;
+	if (v > 255) return 255;
+	return (uint8_t)v;
+}
+
+static void fill_block(uint8_t* dst, uint32_t stride, uint32_t n, uint8_t v) {
+#if defined(ARCH_VP8_BLOCK)
+	if (arch_vp8_fill_block(dst, stride, n, v)) return;
+#endif
+	for (uint32_t r = 0; r < n; r++) memset(dst + (size_t)r * stride, v, n);
+}
 
 static inline int dc_q(int q) { return vp8_dc_q(q); }
 static inline int ac_q(int q) { return vp8_ac_q(q); }
@@ -62,6 +75,61 @@ typedef enum {
 	COEFFS_DC_ONLY = 1,
 	COEFFS_HAS_AC = 2,
 } CoeffClass;
+
+static inline int coeffs_have_nonzero_ac(const int16_t* coeffs) {
+#if defined(ARCH_VP8_BLOCK)
+	return arch_vp8_coeffs_have_nonzero_ac(coeffs);
+#else
+	for (int i = 1; i < 16; i++) {
+		if (coeffs[i] != 0) return 1;
+	}
+	return 0;
+#endif
+}
+
+static void dequant_block4(const int16_t* coeffs, int dc_factor, int ac_factor, int16_t out[16]) {
+#if defined(ARCH_VP8_BLOCK)
+	arch_vp8_dequant_block4(coeffs, dc_factor, ac_factor, out);
+#else
+	out[0] = (int16_t)(coeffs[0] * dc_factor);
+	for (int i = 1; i < 16; i++) out[i] = (int16_t)(coeffs[i] * ac_factor);
+#endif
+}
+
+static void dequant_block4_with_dc(int16_t dc, const int16_t* coeffs, int ac_factor, int16_t out[16]) {
+#if defined(ARCH_VP8_BLOCK)
+	arch_vp8_dequant_block4_with_dc(dc, coeffs, ac_factor, out);
+#else
+	out[0] = dc;
+	for (int i = 1; i < 16; i++) out[i] = (int16_t)(coeffs[i] * ac_factor);
+#endif
+}
+
+static void add_block4_constant(uint8_t* dst, uint32_t stride, int delta) {
+#if defined(ARCH_VP8_BLOCK)
+	arch_vp8_add_block4_constant(dst, stride, delta);
+#else
+	for (uint32_t rr = 0; rr < 4; rr++) {
+		for (uint32_t cc = 0; cc < 4; cc++) {
+			uint8_t* p = dst + (size_t)rr * stride + cc;
+			*p = clamp255_i32((int32_t)*p + delta);
+		}
+	}
+#endif
+}
+
+static void add_block4_residue(uint8_t* dst, uint32_t stride, const int16_t res[16]) {
+#if defined(ARCH_VP8_BLOCK)
+	arch_vp8_add_block4_residue(dst, stride, res);
+#else
+	for (uint32_t rr = 0; rr < 4; rr++) {
+		for (uint32_t cc = 0; cc < 4; cc++) {
+			uint8_t* p = dst + (size_t)rr * stride + cc;
+			*p = clamp255_i32((int32_t)*p + (int32_t)res[rr * 4u + cc]);
+		}
+	}
+#endif
+}
 
 static inline CoeffClass coeffs_classify(const int16_t* coeffs) {
 	return coeffs_have_nonzero_ac(coeffs) ? COEFFS_HAS_AC : (coeffs[0] == 0 ? COEFFS_ZERO : COEFFS_DC_ONLY);
@@ -157,6 +225,55 @@ static void pred_dc(uint8_t* dst, uint32_t stride, const uint8_t* A, const uint8
 	(void)above_oob;
 	(void)left_oob;
 	fill_block(dst, stride, n, v);
+}
+
+static void pred_v(uint8_t* dst, uint32_t stride, const uint8_t* A, uint32_t n, int have_above, uint8_t above_oob) {
+	if (!have_above) {
+		fill_block(dst, stride, n, above_oob);
+		return;
+	}
+#if defined(ARCH_VP8_BLOCK)
+	if (arch_vp8_pred_v(dst, stride, A, n)) return;
+#endif
+	for (uint32_t r = 0; r < n; r++) {
+		memcpy(dst + (size_t)r * stride, A, n);
+	}
+}
+
+static void pred_h(uint8_t* dst, uint32_t stride, const uint8_t* L, uint32_t n, int have_left, uint8_t left_oob) {
+	for (uint32_t r = 0; r < n; r++) {
+		uint8_t v = have_left ? L[r] : left_oob;
+#if defined(ARCH_VP8_BLOCK)
+		if (arch_vp8_fill_pred_row(dst + (size_t)r * stride, n, v)) continue;
+#endif
+		memset(dst + (size_t)r * stride, v, n);
+	}
+}
+
+static void pred_tm(uint8_t* dst, uint32_t stride, const uint8_t* A, const uint8_t* L, uint32_t n, int have_above,
+                    int have_left, uint8_t above_oob, uint8_t left_oob) {
+	uint8_t P = 128;
+	if (have_above && have_left) {
+		P = A[-1];
+	} else if (!have_above && have_left) {
+		P = above_oob; // A[-1]
+	} else if (have_above && !have_left) {
+		P = left_oob; // L[-1]
+	} else {
+		// For TM_PRED, use the out-of-bounds value for the pixel above-left.
+		// RFC 6386 Section 12: pixels above the top row (including above-left) are 127.
+		P = above_oob;
+	}
+#if defined(ARCH_VP8_BLOCK)
+	if (arch_vp8_pred_tm(dst, stride, A, L, n, have_above, have_left, above_oob, left_oob, P)) return;
+#endif
+	for (uint32_t r = 0; r < n; r++) {
+		uint8_t Lv = have_left ? L[r] : left_oob;
+		for (uint32_t c = 0; c < n; c++) {
+			uint8_t Av = have_above ? A[c] : above_oob;
+			dst[r * stride + c] = clamp255_i32((int32_t)Lv + (int32_t)Av - (int32_t)P);
+		}
+	}
 }
 
 static int checked_mul_size(size_t a, size_t b, size_t* out) {
