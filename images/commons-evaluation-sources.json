@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "long_edges": [320, 896, 1920],
+  "qualities": [20, 40, 60, 80],
+  "sources": [
+    {
+      "id": "chinnathurai-church",
+      "title": "Front Judes Church Chinnathurai Tamil Nadu crop Mar24 A7C 10007",
+      "creator": "Timothy A. Gonsalves",
+      "creator_url": "https://commons.wikimedia.org/wiki/User:TAGooty",
+      "attribution": "Timothy A. Gonsalves",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Front_Judes_Church_Chinnathurai_Tamil_Nadu_crop_Mar24_A7C_10007.jpg",
+      "reviewed_revision": "https://commons.wikimedia.org/w/index.php?oldid=1246934269",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/6/67/Front_Judes_Church_Chinnathurai_Tamil_Nadu_crop_Mar24_A7C_10007.jpg",
+      "bytes": 8666685,
+      "sha256": "d0362ecda7af79ccac66754ff94cd3c41c77192fa84583a68e77ea21c2a56323",
+      "width": 3629,
+      "height": 3629
+    },
+    {
+      "id": "elbrus-milky-way",
+      "title": "Milky way in Elbrus",
+      "creator": "oliwok",
+      "creator_url": "https://commons.wikimedia.org/wiki/User:Oliwok",
+      "attribution": "oliwok",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Milky_way_in_Elbrus.jpg",
+      "reviewed_revision": "https://commons.wikimedia.org/w/index.php?oldid=1259339443",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/5/55/Milky_way_in_Elbrus.jpg",
+      "bytes": 27322996,
+      "sha256": "d63c51651ff220983db323a0a65fb5e8c983c80c3b229d07f59f72d19d997457",
+      "width": 3648,
+      "height": 5472
+    },
+    {
+      "id": "emerald-swift",
+      "title": "Emerald swift (Sceloporus malachiticus) Finca El Pilar",
+      "creator": "Charles J. Sharp",
+      "creator_url": "https://www.sharpphotography.co.uk/",
+      "attribution": "Charles J. Sharp",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Emerald_swift_(Sceloporus_malachiticus)_Finca_El_Pilar.jpg",
+      "reviewed_revision": "https://commons.wikimedia.org/w/index.php?oldid=1248410468",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/91/Emerald_swift_%28Sceloporus_malachiticus%29_Finca_El_Pilar.jpg",
+      "bytes": 7210585,
+      "sha256": "c60389f6f700f75374dae791c5c76318fc54f020619d2859eda881ac09a3dba6",
+      "width": 4095,
+      "height": 2048
+    }
+  ]
+}

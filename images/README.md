@@ -51,6 +51,26 @@ ImageMagick and libwebp builds as the run you are comparing and compare the
 generated hashes; the same options alone do not guarantee identical bytes
 across tool builds.
 
+### Separate encoder evaluation split
+
+```sh
+python3 scripts/prepare_commons_corpus.py --split evaluation
+```
+
+This prepares three different scenes under `images/commons/evaluation/`
+using the same sizes and preparation procedure. The original three
+scenes still serve routine tests and tuning. The new scenes are for
+evaluating frozen encoder choices; another size of a tuning photo is
+not held-out data. `--out-dir` can relocate either split and `--offline`
+works for both. [The evaluation manifest](commons-evaluation-sources.json)
+pins the original bytes and attribution for:
+
+| Image | Content | Creator and license |
+|---|---|---|
+| [Front of Jude's Church](https://commons.wikimedia.org/w/index.php?oldid=1246934269) | Architecture, fine high-contrast lines | Timothy A. Gonsalves, CC BY-SA 4.0 |
+| [Milky way in Elbrus](https://commons.wikimedia.org/w/index.php?oldid=1259339443) | Smooth dark gradients, fine detail and noise | oliwok, CC BY 4.0 |
+| [Emerald swift](https://commons.wikimedia.org/w/index.php?oldid=1248410468) | Saturated natural textures and edges | Charles J. Sharp, CC BY-SA 4.0 |
+
 ## Attribution
 
 The [source records in AVIF2](https://github.com/MathiasSchindler/avif2-experiment/tree/2893d0499173cd1a74287e915baa1efa64e0a264/images/sources/commons)

@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Compare valid lossy WebP encodes at fixed byte budgets on the Commons corpus."""
+
+import argparse
+import csv
+from dataclasses import dataclass
+import io
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+from ppm_to_png import read_ppm_p6, write_png_rgb
+from prepare_commons_corpus import ROOT, corpus_paths, sha256_file
+from smoke_platform import check_ppm, require
+
+
+@dataclass(frozen=True)
+class Variant:
+    name: str
+    encoder: str
+    flags: tuple
+    reference: bool = False
+
+    def command(self, q, source, output, profile=False):
+        opts = ["-q" if self.reference else "--q", str(q), *self.flags]
+        if self.reference:
+            return [self.encoder, *opts, source, "-o", output]
+        return [self.encoder, *(["--profile"] if profile else []), *opts, source, output]
+
+
+def executable(value):
+    found = shutil.which(os.fspath(value))
+    require(found, f"executable not found: {value}")
+    return str(Path(found).resolve())
+
+
+def run(command, timeout, allowed=(0,)):
+    result = subprocess.run(command, capture_output=True, timeout=timeout)
+    if result.returncode not in allowed:
+        raise RuntimeError(f"{command}: exit {result.returncode}: "
+                           f"{(result.stderr or result.stdout).decode(errors='replace').strip()}")
+    return result
+
+
+def inputs(split, corpus, edges):
+    manifest_path, default_dir = corpus_paths(split)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    corpus = (corpus or default_dir).resolve()
+    provenance = json.loads((corpus / "provenance.json").read_text(encoding="utf-8"))
+    require(provenance["source_manifest_sha256"] == sha256_file(manifest_path),
+            f"{corpus}: stale provenance; prepare the {split} split again")
+    hashes = {entry["path"]: entry["sha256"] for entry in provenance["outputs"]}
+    require(set(edges) <= set(manifest["long_edges"]), "requested edge is not in the Commons recipe")
+    for source in manifest["sources"]:
+        for edge in edges:
+            name = f"prepared/{source['id']}-le{edge}.png"
+            path = corpus / name
+            digest = sha256_file(path)
+            require(hashes.get(name) == digest, f"{path}: does not match prepared PNG provenance")
+            with path.open("rb") as stream:
+                header = stream.read(29)
+            require(len(header) == 29 and header[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+                    and header[24:] == b"\x08\x02\x00\x00\x00", f"{path}: expected non-interlaced RGB8 PNG")
+            w, h = (int.from_bytes(header[i:i + 4], "big") for i in (16, 20))
+            require(min(w, h) > 0 and max(w, h) == min(edge, max(source["width"], source["height"])),
+                    f"{path}: unexpected prepared dimensions {w}x{h}")
+            yield path, {"split": split, "scene": source["id"], "edge": edge,
+                         "width": w, "height": h, "input_sha256": digest}
+
+
+def accept_webp(path):
+    data = path.read_bytes()
+    require(data[:4] == b"RIFF" and data[8:16] == b"WEBPVP8 " and len(data) >= 30
+            and int.from_bytes(data[4:8], "little") + 8 == len(data),
+            f"{path}: expected a complete simple lossy WebP")
+    return data
+
+
+def score(text, metric):
+    raw = text.decode("ascii").strip()
+    if metric == "butteraugli":
+        # libjxl also reports a secondary 3-norm; rank by its primary distance.
+        lines = raw.splitlines()
+        if len(lines) == 2 and re.fullmatch(r"3-norm:\s+\S+", lines[1]):
+            raw = lines[0]
+    # ImageMagick can append the normalized error in parentheses.
+    match = re.fullmatch(r"(\S+)(?:\s+\([^()]*\))?", raw)
+    require(match, f"{metric}: expected a scalar score, got {raw!r}")
+    value = float(match[1])
+    require(math.isfinite(value) or (metric == "psnr_rgb_db" and value == math.inf),
+            f"{metric}: invalid score {value}")
+    return value
+
+
+def budget_winners(samples, budget, metric):
+    feasible = [row for row in samples if row["bytes"] <= budget]
+    sign = -1 if metric == "butteraugli" else 1
+    return max(feasible, key=lambda row: (sign * row[metric], -row["bytes"], -row["q"]), default=None)
+
+
+def report_budgets(samples, image, variants, budgets, metric):
+    by_variant = {v.name: [row for row in samples if row["variant"] == v.name] for v in variants}
+    by_variant["ours-envelope"] = [row for v in variants if not v.reference for row in by_variant[v.name]]
+    for bpp in budgets:
+        budget = int(image["width"] * image["height"] * bpp / 8)
+        require(budget > 0, f"{bpp} bpp rounds to an empty byte budget")
+        for name, candidates in by_variant.items():
+            winner = budget_winners(candidates, budget, metric)
+            row = {**image, "selection": name, "budget_bpp": bpp, "budget_bytes": budget,
+                   "metric": metric, "status": "ok" if winner else "unreachable",
+                   "sample_count": len(candidates),
+                   "grid_encode_ns": sum(item["encode_median_ns"] for item in candidates),
+                   "winner_variant": None, "q": None, "bytes": None, "utilization": None,
+                   "score": None, "encode_median_ns": None}
+            if winner:
+                row.update(winner_variant=winner["variant"], q=winner["q"], bytes=winner["bytes"],
+                           utilization=winner["bytes"] / budget, score=winner[metric],
+                           encode_median_ns=winner["encode_median_ns"])
+            yield row
+
+
+def measure_image(path, image, variants, tools, args, scratch):
+    reference = scratch / "reference.ppm"
+    decoded = scratch / "decoded.ppm"
+    decoded_png = scratch / "decoded.png"
+    width, height = image["width"], image["height"]
+    run([tools["magick"], path, "-depth", "8", reference], args.timeout)
+    require(read_ppm_p6(reference)[:2] == (width, height), f"{path}: reference dimensions changed")
+    files = {v.name: scratch / f"{v.name}.webp" for v in variants}
+    for v in variants:
+        run(v.command(args.q[0], path, files[v.name]), args.timeout)
+    for q in args.q:
+        timings = {v.name: [] for v in variants}
+        hashes = {}
+        for i in range(args.runs):
+            for v in variants[i % len(variants):] + variants[:i % len(variants)]:
+                output = files[v.name]
+                output.unlink(missing_ok=True)
+                start = time.perf_counter_ns()
+                run(v.command(q, path, output), args.timeout)
+                timings[v.name].append(time.perf_counter_ns() - start)
+                digest = sha256_file(output)
+                require(hashes.setdefault(v.name, digest) == digest, f"{path}: {v.name} q{q} is not deterministic")
+        for v in variants:
+            output = files[v.name]
+            data = accept_webp(output)
+            run([tools["dwebp"], "-quiet", output, "-ppm", "-o", decoded], args.timeout)
+            rgb = decoded.read_bytes()
+            header = check_ppm(rgb, width, height, output)
+            ours = run([tools["decoder"], "-ppm-stream", output], args.timeout).stdout
+            require(ours == rgb, f"{path}: {v.name} q{q} disagrees with dwebp")
+            measured = {"psnr_rgb_db": score(run(
+                [tools["magick"], "compare", "-precision", "12", "-metric", "PSNR",
+                 reference, decoded, "null:"], args.timeout, allowed=(0, 1)).stderr, "psnr_rgb_db")}
+            if "butteraugli" in tools or "ssimulacra2" in tools:
+                write_png_rgb(decoded_png, width, height, rgb[len(header):])
+                for metric in ("butteraugli", "ssimulacra2"):
+                    if metric in tools:
+                        measured[metric] = score(run([tools[metric], path, decoded_png], args.timeout).stdout, metric)
+            profile = []
+            if args.profile and not v.reference:
+                result = run(v.command(q, path, output, profile=True), args.timeout)
+                require(output.read_bytes() == data, f"{path}: profiling changed {v.name} q{q} output")
+                reader = csv.DictReader(io.StringIO(result.stderr.decode("ascii")))
+                require(reader.fieldnames == ["metric", "unit", "value"], "unexpected encoder profile format")
+                profile = list(reader)
+                require(profile and all(row["unit"] in ("ns", "count") and int(row["value"]) >= 0
+                                        for row in profile), "invalid encoder profile")
+            ns = timings[v.name]
+            yield ({**image, "variant": v.name, "q": q, "bytes": len(data),
+                    "bpp": 8 * len(data) / (width * height), "webp_sha256": hashes[v.name],
+                    "encode_median_ns": int(statistics.median(ns)), "encode_min_ns": min(ns),
+                    "encode_max_ns": max(ns), **measured}, profile)
+
+
+def write_csv(path, rows):
+    fields = dict.fromkeys(key for row in rows for key in row)
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def benchmark(args):
+    require(not args.out_dir.exists(), "use a new --out-dir to avoid overwriting a run")
+    require(len(set(args.q)) == len(args.q) and all(0 <= q <= 100 for q in args.q),
+            "quality values must be distinct integers from 0 to 100")
+    require(len(set(args.edges)) == len(args.edges), "edge values must be distinct")
+    require(all(math.isfinite(bpp) and bpp > 0 for bpp in args.bpp), "bpp budgets must be positive and finite")
+    require(math.isfinite(args.timeout) and args.timeout > 0 and args.runs > 0, "positive --runs and --timeout required")
+    tools = {name: executable(getattr(args, name)) for name in
+             ("encoder", "decoder", "magick", "cwebp", "dwebp", "butteraugli", "ssimulacra2") if getattr(args, name)}
+    variants = [Variant("ours", tools["encoder"], ())]
+    for setting in args.variant:
+        name, sep, options = setting.partition("=")
+        require(sep and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name), "use --variant NAME='FLAGS'")
+        require(name not in {v.name for v in variants} | {"cwebp", "cwebp-sharp", "ours-envelope"},
+                f"duplicate or reserved variant name: {name}")
+        flags = tuple(shlex.split(options))
+        require(flags and "--q" not in flags and "--profile" not in flags, "variants must not set --q or --profile")
+        variants.append(Variant(name, tools["encoder"], flags))
+    flags = ("-quiet", "-m", "4", "-metadata", "none")
+    variants.append(Variant("cwebp", tools["cwebp"], flags, True))
+    if args.sharp_reference:
+        variants.append(Variant("cwebp-sharp", tools["cwebp"], (*flags, "-sharp_yuv"), True))
+    metrics = ["psnr_rgb_db", *(name for name in ("butteraugli", "ssimulacra2") if name in tools)]
+    metric = args.rank or metrics[-1]
+    require(metric in metrics, f"{metric}: specify its metric executable before selecting it")
+    photos = list(inputs(args.split, args.corpus_dir, args.edges))
+    raw_rows, selected, profiles = [], [], []
+    with tempfile.TemporaryDirectory(prefix="webp-encoder-") as directory:
+        scratch = Path(directory)
+        for path, image in photos:
+            rows = []
+            for row, profile in measure_image(path, image, variants, tools, args, scratch):
+                rows.append(row)
+                profiles.extend({**image, "variant": row["variant"], "q": row["q"], **r} for r in profile)
+            raw_rows.extend(rows)
+            selected.extend(report_budgets(rows, image, variants, args.bpp, metric))
+            print(f"{path.name}: verified {len(rows)} encodes", flush=True)
+    args.out_dir.mkdir(parents=True)
+    write_csv(args.out_dir / "samples.csv", raw_rows)
+    write_csv(args.out_dir / "budgets.csv", selected)
+    if profiles:
+        write_csv(args.out_dir / "profile.csv", profiles)
+    manifest, _ = corpus_paths(args.split)
+    metadata = {
+        "host": {"platform": platform.platform(), "machine": platform.machine()},
+        "split": args.split, "source_manifest_sha256": sha256_file(manifest),
+        "tools": {name: {"path": path, "sha256": sha256_file(Path(path))} for name, path in tools.items()},
+        "variants": [vars(v) for v in variants], "qualities": args.q, "budgets_bpp": args.bpp,
+        "edges": args.edges, "runs": args.runs, "timeout_seconds": args.timeout,
+        "metrics": metrics, "rank_metric": metric, "profile": args.profile,
+    }
+    (args.out_dir / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {len(raw_rows)} samples and {len(selected)} budget rows to {args.out_dir}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    build = ROOT / "build"
+    suffix = ""
+    if os.name == "nt":
+        build /= "windows-arm64"
+        suffix = ".exe"
+    for name in ("encoder", "decoder"):
+        parser.add_argument(f"--{name}", default=build / (name + suffix))
+    for name in ("magick", "cwebp", "dwebp"):
+        parser.add_argument(f"--{name}", default=name)
+    parser.add_argument("--butteraugli", help="path to a PNG-pair Butteraugli CLI (lower is better)")
+    parser.add_argument("--ssimulacra2", help="path to a PNG-pair SSIMULACRA2 CLI (higher is better)")
+    parser.add_argument("--rank", choices=("psnr_rgb_db", "butteraugli", "ssimulacra2"))
+    parser.add_argument("--sharp-reference", action="store_true", help="also measure cwebp -sharp_yuv")
+    parser.add_argument("--variant", action="append", default=[], metavar="NAME=FLAGS")
+    parser.add_argument("--split", choices=("tuning", "evaluation"), default="tuning")
+    parser.add_argument("--corpus-dir", type=Path, help="override the selected split's prepared directory")
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--edges", type=int, nargs="+", default=[896])
+    parser.add_argument("--q", type=int, nargs="+", default=[25, 40, 55, 70, 85])
+    parser.add_argument("--bpp", type=float, nargs="+", default=[0.35, 0.65, 1.2])
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--timeout", type=float, default=30, help="timeout in seconds for each subprocess")
+    parser.add_argument("--profile", action="store_true", help="run a separate profiled encode per local sample")
+    try:
+        benchmark(parser.parse_args())
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"error: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

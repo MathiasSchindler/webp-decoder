@@ -1,9 +1,89 @@
-# Encoder quality metrics — PSNR and SSIM
+# Lossy encoder quality measurements
 
-Date: 2026-01-09
+The benchmarks and quality guardrails complement, but do not replace,
+the independent decoder correctness checks.
 
-This document describes the **quality regression** gate for the lossy VP8 encoder.
-It complements (does not replace) the existing correctness/oracle gates.
+## Lossy encoder experiments at fixed byte budgets
+
+The [encoder benchmark](scripts/benchmark_encoder.py) scores actual
+decodable WebP files rather than equating different encoders' quality
+settings. It is separate from the historical synthetic quality gate.
+Build the native CLIs, put `cwebp`, `dwebp`, and ImageMagick 7 on `PATH`,
+and prepare both Commons splits:
+
+```sh
+python scripts/prepare_commons_corpus.py
+python scripts/prepare_commons_corpus.py --split evaluation
+python scripts/benchmark_encoder.py --out-dir build/test-artifacts/lossy-tuning \
+  --edges 896 --variant 'entropy=--bpred-rdo-signal entropy' \
+  --variant 'reuse=--rdo-reuse' --sharp-reference --profile \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2
+```
+
+Freeze settings after tuning and repeat with `--split evaluation` and a
+new output directory. `--corpus-dir` points at the selected split's root
+when it is stored elsewhere. The runner verifies the prepared PNG hashes
+against its provenance, produces simple lossy VP8 WebP, requires pixel
+parity between `dwebp` and our streaming decoder for every candidate,
+and does not download tools or photos. Both decoded metrics and reference
+comparisons use the same `dwebp` RGB reconstruction.
+
+Use the optional `--butteraugli` and `--ssimulacra2` adapters with the
+[libjxl release tools](https://github.com/libjxl/libjxl/releases), which
+include native Windows ARM64 builds. These score the original prepared
+RGB8 PNG and a lossless PNG of the oracle's output. They are benchmark
+tools only, not encoder dependencies. RGB PSNR uses ImageMagick.
+`--rank` chooses the budget-selection metric; the default prefers
+SSIMULACRA2, then Butteraugli, then PSNR. Higher is better except for
+Butteraugli (use its primary distance, not its secondary 3-norm).
+Keep metric versions fixed within a comparison; the upstream Butteraugli
+results are not a replacement for the historical guardrail's scores.
+
+| File | Contents |
+|---|---|
+| `samples.csv` | Actual size, file hash, scores, and warm, interleaved encode-only CLI timing for every sampled quality and configuration |
+| `budgets.csv` | Best measured file **at or below** each budget per configuration, utilization, and an explicit `unreachable` status where no point fits |
+| `profile.csv` | Optional stage and sample counters from a separate encode checked against the timed output |
+| `run.json` | Scene split, machine, settings, and tool paths and SHA-256 hashes |
+
+`ours-envelope` selects across our tested flags and quality values. Its
+`grid_encode_ns` is the sum of candidate median encode times, not an
+online search time or a single encode time. A coarse grid can miss nearby
+files and leave unused bytes; inspect utilization and rerun a denser
+`--q` grid before concluding that one configuration dominates. Do not
+compare emulated `cwebp` times against native encoder times as a speed
+claim. Inspect worst cases and disagreement between perceptual metrics,
+not just the aggregate score.
+
+### December 2026 pilot at 896 pixels
+
+The first run used qualities 20 through 90 in steps of 10, caps of
+0.35/0.65/1.2 bpp, and three measured encodes per point on Windows ARM64.
+The five configurations were our default, entropy-mode signaling,
+shortlist reuse, `cwebp -m 4`, and `cwebp -m 4 -sharp_yuv`.
+ImageMagick and the libjxl 0.13.0 metrics ran natively; libwebp 1.6.0 was
+x64. All 240 sampled files passed independent pixel parity. The local
+reports are under `build/test-artifacts/lossy-first-{tuning,evaluation}`.
+
+| Median SSIMULACRA2 delta under the same byte cap | Tuning | Evaluation |
+|---|---:|---:|
+| Best of our three configurations vs. our default | +0.79 | +0.04 |
+| Our default vs. `cwebp -m 4` | −3.23 | −2.40 |
+| SharpYUV vs. plain `cwebp -m 4` | +1.15 | +1.17 |
+
+Each comparison had seven of nine caps where both sides produced a file.
+These are **cap-matched**, not byte-matched: the coarse grid sometimes
+left considerable space unused. As a cross-check, linear interpolation
+on the non-dominated points in log-rate, restricted to each scene's
+shared interval within 0.35–1.2 bpp, put SharpYUV at about **−0.52, −0.01,
+and +0.33** SSIMULACRA2 points on the three evaluation scenes. The pilot
+supports denser search, not a SharpYUV default. Entropy signaling also
+varied by scene at equal rate; the evaluation changes ranged from
+**−1.57 to +0.29**. Neither entropy signaling nor shortlist reuse changed
+median native encode time by more than 1.5% on either split.
+
+The remaining sections describe the historical PSNR and SSIM gate, not
+the perceptual benchmark above.
 
 ## Goals
 

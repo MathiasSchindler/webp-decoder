@@ -35,6 +35,11 @@ paths, streaming, PNG/PPM parity and an encoder round trip. Pass
 `--dwebp <path>` to run the full photo checks, or `--corpus-dir <path>` if the
 corpus was prepared elsewhere.
 
+For lossy encoder experiments, use
+[`benchmark_encoder.py`](benchmark_encoder.py) and the separate Commons
+evaluation split. See the [fixed-byte-budget guide](../quality.md#lossy-encoder-experiments-at-fixed-byte-budgets)
+for native perceptual metrics, timing, and how to interpret the reports.
+
 ## Deep investigation: synthetic and milestone gates
 
 Use `make test-deep` for hard-to-isolate regressions. It invokes

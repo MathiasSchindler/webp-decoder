@@ -102,6 +102,11 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 
 ## Open milestones
 
+The current research cycle is lossy VP8 still images. Start with M24 and
+the slow M25 quality ceiling before promoting any M26–M28 heuristic.
+Container extensions, alpha and VP8L remain future work; none of these
+experiments adds a decoder or production runtime dependency.
+
 | # | Milestone | Status | Primary module |
 |---:|---|---|---|
 | 11 | Safe default segmentation | Opt-in implemented; default selection open | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
@@ -112,6 +117,11 @@ quantizer primitives are shared with the decoder in [`src/vp8/`](src/vp8/).
 | 21 | Reuse inverse-transform work in DC refinement | Byte-exact prototypes tested; no speedup | `src/encoder/enc_recon.c`, `src/vp8/` |
 | 22 | Broader, cheaper coefficient trellis | Opt-in trials implemented; quality/speed gate open | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | 23 | Reduce candidate coefficient-rate cost | Profiled; not started | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| 24 | Reproducible lossy evaluation and telemetry | Byte-budget runner and source-disjoint split implemented | `scripts/benchmark_encoder.py`, `images/commons-evaluation-sources.json` |
+| 25 | Perceptual search and target-size oracle | Grid search implemented; local refinement open | `scripts/benchmark_encoder.py`, `src/encoder/enc_recon.c` |
+| 26 | Reconstruction-aware RGB-to-YUV420 | SharpYUV comparator implemented; local prototype open | `src/encoder/enc_rgb_to_yuv.c` |
+| 27 | Perceptual bit allocation and bounded lookahead | Proposed | `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
+| 28 | Train a cheap candidate shortlist offline | Proposed | `src/encoder/enc_recon.c`, `scripts/` |
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -121,7 +131,8 @@ records the completed experiments and measurements.
 ## Test data layout (repo contract)
 
 - Use [prepared Commons PNGs](images/README.md) for routine correctness and
-  quality measurements.
+  exploratory tuning. Use the separate Commons evaluation split to
+  validate a frozen configuration without slowing routine tests.
 - Use `images/synthetic/tiny/png-in/` and `images/synthetic/tiny/webp/`
   for the historical milestone gates when investigating a regression.
 - Keep generated test outputs under `build/test-artifacts/`; the checked-in
@@ -207,6 +218,82 @@ target than final token writing in RDO. Measure table reuse or an exact
 shortlist cost to avoid rescoring rejected candidates. Require identical
 encoded output for exact shortcuts; evaluate approximations on matched
 SSIM, RGB PSNR, and native encode time.
+
+### M24 — Reproducible lossy evaluation and telemetry
+
+- Start with the [byte-budget runner](quality.md#lossy-encoder-experiments-at-fixed-byte-budgets):
+  verified RGB8 inputs, two-decoder pixel parity, actual RIFF file bytes,
+  repeat timings, optional `--profile` data, and binary/input hashes.
+  Record RGB PSNR plus native Butteraugli and SSIMULACRA2 where available.
+- Keep scene IDs disjoint across tuning and evaluation, including all
+  derivative sizes. The first six scenes cover fine texture, colored edges,
+  artificial lighting, architecture, and dark noisy gradients. Expand with
+  independently reviewed images if adding materially different content such
+  as faces, flat graphics, text, or smooth skies. Freeze evaluation scenes
+  before tuning; if results drive more tuning, get new confirmation scenes.
+- Add per-scene matched-rate and matched-score curve summaries over common
+  intervals only, with missing overlap and budget utilization reported.
+  Preserve raw points and worst cases; do not aggregate resolutions as
+  independent scenes. Compare native timings separately from emulated ones.
+- Use the upstream metric CLIs as references for any future standalone
+  metric implementation. Verify scores on identical images, controlled
+  blur/ringing/chroma shifts, and real encodes before substituting a tool.
+
+### M25 — Perceptual search and target-size oracle
+
+- Establish the attainable quality with a slow encoder-side search: combine
+  quality, segmentation, filter, mode-signal, and shortlist options; decode
+  each candidate before scoring. The best-on-grid `ours-envelope` is a
+  starting point, not the global optimum or a production speed claim.
+- Densify the quality grid near the budget and refine only promising
+  candidates. Do not assume file size or perceptual score is monotonic
+  in quality. Compare the envelope to both the existing default and
+  `cwebp -m 4` at the same actual byte limits and report search cost.
+- Follow with a fast target-size controller only if the slow search shows
+  consistent headroom. It must not exceed the requested budget; report an
+  unattainable target explicitly. Check perceptual results against PSNR,
+  Butteraugli, and crops on frozen held-out scenes.
+
+### M26 — Reconstruction-aware RGB-to-YUV420
+
+- Use `cwebp` with and without `-sharp_yuv` to estimate the benefit of a
+  better chroma conversion independently of our mode search.
+- Prototype an opt-in fixed-point converter that accounts for decoder
+  chroma reconstruction. Start with flat colors and saturated edges;
+  include texture and near-gray gradients to catch color shifts and halos.
+- Keep the standard VP8 4:2:0 payload. Measure conversion and total
+  time separately, compare at matched bytes, and reject a default that
+  merely trades chroma artifacts for smoothing or luma loss.
+
+### M27 — Perceptual bit allocation and bounded lookahead
+
+- Test content-aware use of existing VP8 segments and coefficient
+  decisions before increasing search width. Compare each change in
+  isolation against the M11 and M22 options.
+- Then try beam widths two and four on short runs of neighboring blocks.
+  Propagate legal reconstructed edges and entropy state along each branch;
+  score the final decoded image, including deblocking, and account for
+  the bits used to signal modes, segments, and coefficients.
+- Keep slow search opt-in until it shows a repeatable matched-rate
+  perceptual gain on held-out scenes, without obvious localized damage.
+  Consider a default only if pruning preserves most of the gain at a
+  comparable native encode time.
+
+### M28 — Train a cheap candidate shortlist offline
+
+- Log sampled exhaustive RDO candidates, cheap features (quantizer, SATD,
+  texture, neighbor modes), exact costs, selected modes, and evaluation
+  counts. Measure shortlist recall and cost regret against exhaustive
+  search by scene, quality and block type.
+- Compare simple rules or a small integer decision tree against the
+  existing SATD shortlist and `--rdo-reuse` before adopting a larger model.
+  Run training offline; ship only freestanding C decisions. Leave
+  exhaustive evaluation available for uncertain blocks.
+- Require a measurable native analysis-time improvement (target at least
+  10% over the best comparable shortlist), plus similar matched-rate
+  quality, no severe scene regressions, and exact independent-decoder
+  parity. Integrate with M23's candidate-cost measurements rather than
+  optimizing tree recall in isolation.
 
 ---
 

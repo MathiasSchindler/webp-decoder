@@ -15,6 +15,8 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "images" / "commons-sources.json"
+EVALUATION_SOURCES = ROOT / "images" / "commons-evaluation-sources.json"
+CORPUS = ROOT / "images" / "commons"
 USER_AGENT = "webp-decoder-corpus/1.0 (https://github.com/MathiasSchindler/webp-decoder)"
 CHUNK_SIZE = 1 << 20
 RESIZE = ["-auto-orient", "-colorspace", "sRGB", "-filter", "Lanczos"]
@@ -80,7 +82,12 @@ def output_record(staged, destination, output, source_id, long_edge, quality=Non
     return result
 
 
-def prepare(manifest, output, fetch_only, offline):
+def corpus_paths(split):
+    return (SOURCES, CORPUS) if split == "tuning" else (EVALUATION_SOURCES, CORPUS / "evaluation")
+
+
+def prepare(manifest_path, output, fetch_only, offline):
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["schema_version"] != 1:
         raise ValueError("unsupported corpus manifest version")
     tools = {}
@@ -92,7 +99,7 @@ def prepare(manifest, output, fetch_only, offline):
             tools[name] = program
     output.mkdir(parents=True, exist_ok=True)
     provenance = {
-        "source_manifest_sha256": sha256_file(SOURCES),
+        "source_manifest_sha256": sha256_file(manifest_path),
         "sources": manifest["sources"],
         "originals": [],
     }
@@ -143,12 +150,14 @@ def prepare(manifest, output, fetch_only, offline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out-dir", type=Path, default=ROOT / "images" / "commons")
+    parser.add_argument("--split", choices=("tuning", "evaluation"), default="tuning")
+    parser.add_argument("--out-dir", type=Path, help="override the selected split's output directory")
     parser.add_argument("--fetch-only", action="store_true", help="verify originals without running image tools")
     parser.add_argument("--offline", action="store_true", help="reuse verified originals; never download")
     args = parser.parse_args()
     try:
-        prepare(json.loads(SOURCES.read_text(encoding="utf-8")), args.out_dir.resolve(), args.fetch_only, args.offline)
+        manifest, output = corpus_paths(args.split)
+        prepare(manifest, (args.out_dir or output).resolve(), args.fetch_only, args.offline)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
