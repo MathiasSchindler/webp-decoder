@@ -65,6 +65,7 @@ typedef struct {
 	int spectral_quant, bound_i16;
 	int uv_discount, close_lookahead, tail_edit;
 	unsigned filter_policy;
+	const EncYuv420Image* chroma_target;
 	EncProfile* profile;
 } EncBpredRdoTuning;
 

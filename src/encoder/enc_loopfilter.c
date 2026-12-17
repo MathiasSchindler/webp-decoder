@@ -60,6 +60,10 @@ typedef struct {
 
 enum { FILTER_TRIAL_COUNT = 5, FILTER_SAMPLE_LIMIT = 256 };
 
+static int hev_threshold(int level) {
+	return (level >= 15) + (level >= 40);
+}
+
 static void score_edge(const uint8_t* source, int source_step, const uint8_t* recon, int recon_step,
                        int mb_edge, unsigned policy, FilterTrial trials[FILTER_TRIAL_COUNT]) {
 	uint8_t original[8], before[8];
@@ -74,7 +78,7 @@ static void score_edge(const uint8_t* source, int source_step, const uint8_t* re
 		uint8_t* q = sample + 4;
 		const int edge_limit = mb_edge ? level + 2 : level;
 		if (level && vp8_lf_normal_threshold(q, 1, edge_limit, level)) {
-			const int hev = vp8_lf_high_edge_variance(q, 1, (level >= 15) + (level >= 40));
+			const int hev = vp8_lf_high_edge_variance(q, 1, hev_threshold(level));
 			if (mb_edge && !hev) vp8_lf_filter_mb_edge(q, 1);
 			else vp8_lf_filter_common(q, 1, hev);
 		}
@@ -126,6 +130,8 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 		{.level = base}, {.level = 0}, {.level = (2 * base + 1) / 3},
 		{.level = clamp_u8(base + (base + 1) / 2, 0, 63)}, {.level = clamp_u8(2 * base, 0, 63)},
 	};
+	FilterTrial odd[FILTER_TRIAL_COUNT];
+	for (int i = 0; i < FILTER_TRIAL_COUNT; i++) odd[i] = trials[i];
 	const uint32_t width = source->width, height = source->height;
 	const uint32_t cols = (width + 15u) / 16u;
 	const uint32_t total = cols * ((height + 15u) / 16u);
@@ -140,12 +146,19 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 			subblocks = coeffs[(size_t)mb * coeffs_per_mb + k] != 0;
 		}
 		const uint32_t x = mb % cols, y = mb / cols;
+		FilterTrial* group = (policy & ENC_FILTER_CONFIDENT) && (i & 1) ? odd : trials;
 		score_mb_plane(source->y, recon->y, source->y_stride, recon->y_stride,
-		               width, height, x, y, 16, subblocks, policy, trials);
+		               width, height, x, y, 16, subblocks, policy, group);
 		score_mb_plane(source->u, recon->u, source->uv_stride, recon->uv_stride,
-		               uv_w, uv_h, x, y, 8, subblocks, policy, trials);
+		               uv_w, uv_h, x, y, 8, subblocks, policy, group);
 		score_mb_plane(source->v, recon->v, source->uv_stride, recon->uv_stride,
-		               uv_w, uv_h, x, y, 8, subblocks, policy, trials);
+		               uv_w, uv_h, x, y, 8, subblocks, policy, group);
+	}
+	if (policy & ENC_FILTER_CONFIDENT) {
+		for (int i = 0; i < FILTER_TRIAL_COUNT; i++) {
+			trials[i].error += odd[i].error;
+			trials[i].lost_detail += odd[i].lost_detail;
+		}
 	}
 	if (policy & ENC_FILTER_GRADIENT) {
 		for (int i = 0; i < FILTER_TRIAL_COUNT; i++) trials[i].error += trials[i].lost_detail;
@@ -159,6 +172,14 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 	if (policy & ENC_FILTER_STABLE) {
 		// Compare every candidate to the same minimum; never disable on a near tie.
 		for (int i = 0; i < FILTER_TRIAL_COUNT; i++) {
+			// Both interleaved samples must independently prefer the gentler level.
+			if (policy & ENC_FILTER_CONFIDENT) {
+				if (hev_threshold(trials[i].level) != hev_threshold(trials[selected].level)) continue;
+				const uint64_t a = odd[i].error + odd[i].lost_detail;
+				const uint64_t b = odd[selected].error + odd[selected].lost_detail;
+				if (a >= b || trials[i].error + trials[i].lost_detail - a >=
+				              trials[selected].error + trials[selected].lost_detail - b) continue;
+			}
 			if (trials[i].level > 0 && trials[i].level < trials[selected].level &&
 			    (!(policy & ENC_FILTER_DETAIL_TIE) ||
 			     trials[i].error + trials[i].lost_detail < trials[selected].error + trials[selected].lost_detail) &&

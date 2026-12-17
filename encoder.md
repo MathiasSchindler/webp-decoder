@@ -93,6 +93,63 @@ by 1.55 at 5,558 vs 5,466 bytes. Starting at q25 instead would shrink
 files 3-13% from q24 to q25 on the switched set. Keep opt-in pending
 low-rate visual checks, more night scenes and native Linux timings.
 
+### Follow-up: directional and filter confidence, spectral and UV controls
+
+All four `--photo-trial` options remain experimental. Windows ARM64 -O3
+`078aad4b1531` vs `467174a5319d`. These are **retests**, not fresh holdouts.
+The final sweep matched 188 archived default hashes and passed dwebp pixel
+parity; the final build also replayed all 152 low-band and chroma-target
+hashes from the initial screen. Commons smoke passed. No native Linux or
+visual sign-off. Positive S2 and negative Butteraugli (BA) are better.
+
+`directional-balanced` retains fallback at q0/1. Only newly routed dark
+photos use lambda 6 and segment strength capped at 2 rather than 7 and 4.
+On eight switched originals at 896 and six distinct larger resizes:
+
+| Long edge | Median matched-byte S2 | BA | PSNR dB | Matched-S2 bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 896 | +4.672 | -1.048 | +.952 | -13.73% |
+| 1920 | +4.174 | -1.121 | +1.023 | -13.03% |
+
+All 14 curves improved on all three metrics and q2 was at least 0.6%
+larger than q1. But equal-q losses moved: 67308662 q1 is now identical
+and q9 BA improved by .583, yet q8 worsened by 1.923. On 68178433 q40
+the loss fell from 2.860 to .850 but q35 lost 1.721. Do not promote.
+Next compare localized error around the worst pixels, not another q cutoff.
+
+`confident` requires both alternating halves of the existing filter sample
+to prefer lower SSE plus gradient loss, without crossing the high-edge-
+variance thresholds at levels 15 or 40. All tested sizes were byte-count
+matched. On eight confirmation originals, median paired S2 was +.053 at
+896 and unchanged at 1920; no integrated BA loss exceeded .05. At 896
+the worst individual BA loss on 11301841 fell from .336 to .264 (q50);
+146881886 still lost .182 at q75. The smaller benefit does not justify
+changing the default.
+
+| 896, q25/50/75/90 | Set | S2 | BA | PSNR dB | BA losses >.05 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `low-band` | 11 prior R30 misses | +.057 | +.089 | -.010 | 6 |
+| `low-band` | 8 confirmation | -.046 | +.093 | -.019 | 4 |
+| `chroma-target` | 11 prior R30 misses | .000 | -.022 | +.131 | 1 |
+| `chroma-target` | 8 confirmation | -.030 | +.029 | +.094 | 4 |
+
+`low-band` retains the adaptive 60/65 low-band threshold but fixes upper
+diagonals at 70. Removing extra high-frequency suppression alone therefore
+does not explain or fix the BA misses. `chroma-target` keeps the original
+UV planes and builds a one-pass corrected target (minimum delta 2) on
+non-neutral images. For each predictor it tests actual segment-quantized
+4x4 coefficients after DC refinement. Require lower target SSE and lower
+combined original + target SSE before normal UV mode rate scoring. This
+does not compare two complete token streams. PSNR improved more reliably
+than perceptual quality.
+
+Rotated warm q25/75 runs at 896 vs the old default, median wall / cycles /
+peak working set ratios: directional-balanced on the eight switched photos
+.778/.773/1.001 (three repeats); on eight confirmation photos confident
+1.001/1.006/1.000, low-band 1.051/1.052/1.000 and chroma-target
+1.070/1.066/1.021 (five repeats). Unflagged across both sets:
+1.020/1.012/1.000; no speedup claimed for unchanged paths.
+
 **R39 `fitted-pair`.** Fit R30 vs R38 at 896 (28 training, six validation).
 Choose close-pair for integer mean block activity <=39, adaptive-band
 otherwise. All 136 C outputs matched the selected hashes. Validation mean

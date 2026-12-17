@@ -175,6 +175,15 @@ unflagged on `training`, `evaluation` and `lowkey` at 896 and 1920 with
 Recheck changed cases with `--q 25 30 35 40 45 50 55 60 65 70 75 80 85 90`.
 Do not count identical non-upscaled inputs twice.
 
+For the follow-up, use `confident` on `confirm` at 896 and 1920, with
+q25..90 step 5 at 896 for 11301841 and fog 146881886. Repeat `low-band`
+and `chroma-target` at 896 on `confirm` and the 11 original `adaptive-band`
+curves with BA delta >.05. For `directional-balanced` use the eight
+switched training/lowkey photos, excluding duplicate resize hashes:
+q1/2/5/9/15/20/25/35/40/50/75/90 at 896 (all q1..25 plus 35/40/50/75/90
+for 67308662), q1/2/25/50/75/90 at 1920. Report individual equal-q
+losses separately from overlapping frontier averages.
+
 ```sh
 python scripts/fit_photo_policy.py --encoder build/encoder \
   --policies adaptive-band close-pair build/r39-training build/r39-validation

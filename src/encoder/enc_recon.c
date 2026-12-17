@@ -92,11 +92,12 @@ static inline int16_t rdo_quant_one_ac_deadzone_pct(int16_t c, int step, uint32_
 static inline void rdo_quantize4x4_inplace(int16_t coeffs[16], int dc_step, int ac_step, int quant_mode, uint32_t ac_deadzone_pct) {
 	if (!coeffs) return;
 	coeffs[0] = rdo_quant_one(coeffs[0], dc_step);
-	if (quant_mode == 2) {
+	if (quant_mode == 2 || quant_mode == 3) {
 		// Keep weak low-frequency structure, trading off the upper diagonals.
 		for (int i = 1; i < 16; ++i) {
 			const int band = i / 4 + i % 4;
-			const unsigned threshold = band <= 2 ? 70 - ac_deadzone_pct : band >= 4 ? 70 + ac_deadzone_pct : 70;
+			const unsigned threshold = band <= 2 ? 70 - ac_deadzone_pct :
+			    band >= 4 && quant_mode != 3 ? 70 + ac_deadzone_pct : 70;
 			coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, threshold);
 		}
 	} else if (quant_mode == 1) {
@@ -849,6 +850,28 @@ static int try_ac_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_
 	memcpy(coeff, trial, sizeof(trial));
 	if (residual) memcpy(residual, after, sizeof(after));
 	return 1;
+}
+
+// Test the correction against the actual predictor and segment steps. A
+// change must repay its error on the original plane as well as help the target.
+static void try_chroma_target(const uint8_t* target, const EncYuv420Image* im, unsigned x, unsigned y,
+                              const uint8_t src[16], const uint8_t pred[16], const EncVp8QuantFactors* quant,
+                              const EncVp8QuantFactors* qf, int mode, unsigned deadzone,
+                              int16_t coeff[16], int16_t res[16]) {
+	uint8_t corrected[16];
+	fill4x4_clamped(corrected, target, im->uv_stride, (im->width + 1) / 2, (im->height + 1) / 2, x, y);
+	if (!memcmp(corrected, src, sizeof(corrected))) return;
+	int16_t trial[16], after[16];
+	enc_vp8_ftransform4x4(corrected, 4, pred, 4, trial);
+	rdo_quantize4x4_inplace(trial, quant->uv_dc, quant->uv_ac, mode, deadzone);
+	refine_dc_quant4x4(trial, qf->uv_dc, qf->uv_ac, corrected, pred, after);
+	if (!memcmp(trial, coeff, sizeof(trial))) return;
+	const uint32_t before = sse4x4_src_vs_recon(corrected, pred, res);
+	const uint32_t candidate = sse4x4_src_vs_recon(corrected, pred, after);
+	if (candidate >= before || candidate + sse4x4_src_vs_recon(src, pred, after) >=
+	    before + sse4x4_src_vs_recon(src, pred, res)) return;
+	memcpy(coeff, trial, sizeof(trial));
+	memcpy(res, after, sizeof(after));
 }
 
 static int edit_ac(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
@@ -2174,7 +2197,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	}
 	if (hints && (satd_prune_k == 0 || satd_prune_k > 6)) satd_prune_k = 6;
 	const int fractional = tuning && tuning->fractional;
-	const int y_quant_mode = tuning && tuning->spectral_quant ? 2 : quant_mode;
+	const int y_quant_mode = tuning && tuning->spectral_quant ?
+	    (tuning->spectral_quant == 3 ? 3 : 2) : quant_mode;
 	const int contexts = tuning && tuning->contexts;
 	const int tracing = tuning && tuning->trace_modes;
 	EncTokenEdge top[1024]; // VP8's maximum coded width is 16383.
@@ -2338,6 +2362,9 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					rdo_quantize4x4_inplace(ublk_tmp[n], quant.uv_dc, quant.uv_ac, quant_mode, ac_deadzone_pct);
 					int16_t res[16];
 					refine_dc_quant4x4(ublk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4, res);
+					if (tuning && tuning->chroma_target)
+						try_chroma_target(tuning->chroma_target->u, yuv, ux0 + bx, uy0 + by, src4, pred4,
+						                  &quant, &qf, quant_mode, ac_deadzone_pct, ublk_tmp[n], res);
 					if (use_entropy_rate && !use_dry_run_rate) {
 						uint8_t has = 0;
 						uint8_t left_has = (bx == 0) ? 0 : u_has[by >> 2][(bx >> 2) - 1];
@@ -2367,6 +2394,9 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					rdo_quantize4x4_inplace(vblk_tmp[n], quant.uv_dc, quant.uv_ac, quant_mode, ac_deadzone_pct);
 					int16_t res[16];
 					refine_dc_quant4x4(vblk_tmp[n], qf.uv_dc, qf.uv_ac, src4, pred4, res);
+					if (tuning && tuning->chroma_target)
+						try_chroma_target(tuning->chroma_target->v, yuv, ux0 + bx, uy0 + by, src4, pred4,
+						                  &quant, &qf, quant_mode, ac_deadzone_pct, vblk_tmp[n], res);
 					if (use_entropy_rate && !use_dry_run_rate) {
 						uint8_t has = 0;
 						uint8_t left_has = (bx == 0) ? 0 : v_has[by >> 2][(bx >> 2) - 1];
@@ -2444,14 +2474,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			sample_stage = enc_profile_start(sample != NULL);
 
 			uint32_t lambda_y = base_lambda;
-			uint32_t y_deadzone = y_quant_mode == 2 ? 10 : ac_deadzone_pct;
+			uint32_t y_deadzone = y_quant_mode >= 2 ? 10 : ac_deadzone_pct;
 			int weight = tuning && tuning->frequency == 4 ? 16 : 4;
-			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit || tuning->spectral_quant == 2)) {
+			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit || tuning->spectral_quant >= 2)) {
 				const EncPhotoFeatures f = enc_photo_features(yuv, x0, y0);
 				const unsigned mask = f.activity * 256u / (256u + f.direction + f.chroma);
 				const unsigned scale = 64 * mask / (mask + 64);
 				weight = 8 - (int)(scale / 9);
-				if (tuning->spectral_quant == 2)
+				if (tuning->spectral_quant >= 2)
 					y_deadzone = f.direction >= 96 || f.gradient * 4 < (unsigned)qf.y1_ac ? 5 : 10;
 				if (tuning->local_lambda) {
 					unsigned factor = 224 + scale;

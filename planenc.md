@@ -145,13 +145,13 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R25 | Distill an offline perceptual teacher into integer rules | [P3 - Stump overfit][cycle2] | `scripts/fit_photo_policy.py`, `src/encoder_main.c` |
 | R26 | Optimize whole-image rate-distortion and target size | [P3 - Offline bounded search][cycle2] | `scripts/encode_budget.py`, `scripts/benchmark_encoder.py` |
 | R27 | Perceptual deblocking | [A - Detail tie-breaker measured; sharpness open][trials] | `src/encoder/enc_loopfilter.c` |
-| R28 | Stable filter selection | [A - Swift bypass; individual BA spikes remain][trials] | `src/encoder/enc_loopfilter.c` |
+| R28 | Stable filter selection | [A - Split-sample and HEV guards reduce but do not clear BA spikes][trials] | `src/encoder/enc_loopfilter.c` |
 | R29 | Resolution-aware perceptual tuning | [A - Photo gate tested across three scales][trials] | `src/encoder_main.c` |
-| R30 | Adaptive spectral quantization | [B - Direction/step trial; BA misses][trials] | `src/encoder/enc_recon.c` |
+| R30 | Adaptive spectral quantization | [B - Low-band isolation still misses BA][trials] | `src/encoder/enc_recon.c` |
 | R31 | Content-adaptive chroma correction | [B - Local correction gate improved PSNR][trials] | `src/encoder/enc_chroma.c` |
-| R32 | Quantization-aware chroma correction | [B - Base-step proxy tested; token prediction open][trials] | `src/encoder/enc_chroma.c` |
+| R32 | Quantization-aware chroma correction | [B - Segment reconstruction improves PSNR; BA mixed][trials] | `src/encoder/enc_recon.c` |
 | R33 | Local bit allocation | [B - Weak S2 gain; BA regressed][trials] | `src/encoder/enc_recon.c` |
-| R34 | Photographic policy selection | [C - Directional dark routing promising; low-q risk][trials] | `src/encoder_main.c` |
+| R34 | Photographic policy selection | [C - Balanced routing clears q1 but shifts BA spikes][trials] | `src/encoder_main.c` |
 | R35 | Segmentation boundaries | [C - Isolated-ID smoothing neutral][trials] | `src/encoder/enc_segmentation.c` |
 | R36 | Decision-specific RD costs | [C - UV discount screened; full fit open][trials] | `src/encoder/enc_recon.c` |
 | R37 | Selective coefficient rounding | [C - Tail removal negligible][trials] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |

@@ -145,7 +145,7 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
             "color preset did not select capped deblocking")
     require(encode(photo, *preset, "--no-loopfilter") == encode(photo, "--no-loopfilter", *preset),
             "filter override depends on preset argument order")
-    for trial in ("gradient", "stable", "gradient-stable", "detail-tie"):
+    for trial in ("gradient", "stable", "gradient-stable", "detail-tie", "confident"):
         for override in ("--loopfilter-auto", "--loopfilter", "--no-loopfilter", "--loopfilter-soft"):
             require(encode(photo, "--photo-trial", trial, override) == encode(photo, override),
                     f"{trial} ignored {override}")
@@ -156,7 +156,9 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
     require(encode(photo, "--photo-trial", "fitted-pair") in
             (encode(photo, "--photo-trial", "adaptive-band"), encode(photo, "--photo-trial", "close-pair")),
             "fitted policy did not reproduce either branch")
-    for trial in ("directional", "smooth-map"):
+    require(encode(photo, "--photo-trial", "directional-balanced") == default,
+            "directional tuning leaked into ordinary photo search")
+    for trial in ("directional", "directional-balanced", "confident", "smooth-map"):
         require(encode(small, "--photo-trial", trial) == encode(small),
                 f"{trial} changed small-image fallback")
     levels = []
@@ -326,6 +328,7 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
                  ("--photo-trial", "joint"), ("--photo-trial", "y2"),
                  ("--photo-trial", "perceptual"), ("--photo-trial", "strong"),
                  ("--photo-trial", "adaptive-band"), ("--photo-trial", "chroma-gate"),
+                 ("--photo-trial", "low-band"), ("--photo-trial", "chroma-target"),
                  ("--photo-trial", "chroma-step"), ("--photo-trial", "allocation"),
                  ("--photo-trial", "uv-discount"), ("--photo-trial", "tail"),
                  ("--photo-trial", "close-pair")):

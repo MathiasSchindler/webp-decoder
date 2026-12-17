@@ -220,7 +220,7 @@ int main(int argc, char** argv) {
 	int automatic_search = 1;
 	const char* trial = NULL;
 	int perceptual = 0;
-	int smooth = 0, directional = 0, chroma_gate = 0, fitted_pair = 0;
+	int smooth = 0, directional = 0, chroma_gate = 0, fitted_pair = 0, chroma_target = 0;
 	int classes = 2, iterations = 0, force = 0, guard = 0, dump = 0, distilled = 0, photo_lambda = 7;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
@@ -608,12 +608,17 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "stable")) tuning.filter_policy = ENC_FILTER_STABLE;
 		else if (!strcmp(trial, "gradient-stable")) tuning.filter_policy = ENC_FILTER_GRADIENT | ENC_FILTER_STABLE;
 		else if (!strcmp(trial, "detail-tie")) tuning.filter_policy = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE;
+		else if (!strcmp(trial, "confident"))
+			tuning.filter_policy = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE | ENC_FILTER_CONFIDENT;
 		else if (!strcmp(trial, "adaptive-band")) tuning.spectral_quant = 2;
+		else if (!strcmp(trial, "low-band")) tuning.spectral_quant = 3;
+		else if (!strcmp(trial, "chroma-target")) chroma_target = 1;
 		else if (!strcmp(trial, "chroma-gate") || !strcmp(trial, "chroma-step")) {
 			iterations = 1;
 			chroma_gate = !strcmp(trial, "chroma-step") ? 2 : 1;
 		} else if (!strcmp(trial, "allocation")) tuning.local_lambda = 2;
 		else if (!strcmp(trial, "directional")) directional = 1;
+		else if (!strcmp(trial, "directional-balanced")) directional = quality >= 2 ? 2 : 0;
 		else if (!strcmp(trial, "smooth-map")) smooth = 1;
 		else if (!strcmp(trial, "uv-discount")) tuning.uv_discount = 1;
 		else if (!strcmp(trial, "tail")) tuning.tail_edit = 1;
@@ -725,8 +730,13 @@ int main(int argc, char** argv) {
 	}
 	int photo = automatic_search && mode == ENC_MODE_BPRED_RDO &&
 	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, PHOTO_DARK))));
-	if (directional && !photo && quality > 0 && (uint64_t)yuv.width * yuv.height >= 512u * 512u)
+	if (directional && !photo && quality > 0 && (uint64_t)yuv.width * yuv.height >= 512u * 512u) {
 		photo = photo_detail(&yuv, PHOTO_DIRECTIONAL);
+		if (photo && directional == 2) {
+			photo_lambda = 6;
+			strength = 2;
+		}
+	}
 	if (!photo && (tuning.filter_policy & ENC_FILTER_DETAIL_TIE)) tuning.filter_policy = 0;
 	if (photo) {
 		tuning.single_pass = 1;
@@ -736,7 +746,7 @@ int main(int argc, char** argv) {
 		bpred_rdo_qscale_uv_ac_pct = 100;
 		enable_segmentation = classes;
 		// A fixed +/-4 shifts flat regions close to lossless at high quality.
-		if (base_q < 20) strength = base_q < 8 ? 0 : base_q / 4 - 1;
+		if (base_q < 20 && base_q / 4 - 1 < strength) strength = base_q < 8 ? 0 : base_q / 4 - 1;
 	}
 	if (enable_segmentation && (enable_segmentation >= 2
 	        ? enc_vp8_segmentation_classes(&yuv, base_q, strength, enable_segmentation, smooth, &segments)
@@ -809,6 +819,27 @@ int main(int argc, char** argv) {
 				return 1;
 			}
 		}
+		EncYuv420Image target = yuv;
+		uint8_t* target_planes = NULL;
+		if (chroma_target && has_photo_color(&yuv)) {
+			const size_t plane = (size_t)yuv.uv_stride * ((yuv.height + 1) / 2);
+			target_planes = malloc(2 * plane);
+			if (target_planes) {
+				target.u = target_planes;
+				target.v = target_planes + plane;
+				memcpy(target.u, yuv.u, plane);
+				memcpy(target.v, yuv.v, plane);
+			}
+			if (!target_planes || enc_refine_chroma(&target, img.data, img.channels, 1, 2) != 0) {
+				write_path_error(in_path, "chroma target failed");
+				free(target_planes);
+				free(segments.ids);
+				enc_yuv420_free(&yuv);
+				enc_png_free(&img);
+				return 1;
+			}
+			tuning.chroma_target = &target;
+		}
 		rc = enc_vp8_encode_bpred_uv_rdo_inloop(&yuv,
 		                                       quality,
 						       token_probs_mode,
@@ -824,6 +855,7 @@ int main(int argc, char** argv) {
 									   segmentation,
 									   auto_filter ? &filter : NULL,
 									   &tuning);
+		free(target_planes);
 	} else {
 		rc = enc_vp8_encode_bpred_uv_sad_inloop(&yuv,
 		                                       quality,
