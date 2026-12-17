@@ -96,7 +96,7 @@ static inline void rdo_quantize4x4_inplace(int16_t coeffs[16], int dc_step, int 
 		// Keep weak low-frequency structure, trading off the upper diagonals.
 		for (int i = 1; i < 16; ++i) {
 			const int band = i / 4 + i % 4;
-			const unsigned threshold = band <= 2 ? 60 : band >= 4 ? 80 : 70;
+			const unsigned threshold = band <= 2 ? 70 - ac_deadzone_pct : band >= 4 ? 70 + ac_deadzone_pct : 70;
 			coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, threshold);
 		}
 	} else if (quant_mode == 1) {
@@ -852,10 +852,15 @@ static int try_ac_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_
 }
 
 static int edit_ac(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
-                   unsigned left, unsigned above) {
+                   unsigned left, unsigned above, int tail) {
 	int index = 0;
-	for (int i = 1; i < 16; i++) {
-		if (magnitude_i16(best->coeff[i]) == 1 && i / 4 + i % 4 > index / 4 + index % 4) index = i;
+	if (tail) {
+		index = enc_vp8_last_ac(best->coeff);
+		if (magnitude_i16(best->coeff[index]) != 1) return 0;
+	} else {
+		for (int i = 1; i < 16; i++) {
+			if (magnitude_i16(best->coeff[i]) == 1 && i / 4 + i % 4 > index / 4 + index % 4) index = i;
+		}
 	}
 	if (!index) return 0;
 	int16_t trial[16], res[16];
@@ -2301,8 +2306,9 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			uint8_t best_pred_v8[8 * 8];
 			int best_uv_inited = 0;
 			const uint32_t base_lambda = rdo_lambda_from_qindex(qf.qindex, lambda_mul, lambda_div);
-			const uint32_t lambda_uv = tuning && tuning->step_lambda ?
+			uint32_t lambda_uv = tuning && tuning->step_lambda ?
 			    rdo_lambda_from_qindex((uint8_t)((qf.uv_ac + qf.uv_dc) / 2), lambda_mul, lambda_div) : base_lambda;
+			if (tuning && tuning->uv_discount) lambda_uv -= lambda_uv / 8;
 
 			for (Vp8I16Mode mode = VP8_I16_DC_PRED; mode <= VP8_I16_TM_PRED; mode++) {
 				pred8x8_build(pred_u_tmp, mode, A8u, L8u, have_above_c, have_left_c, 127, 129, above_left_u);
@@ -2438,13 +2444,23 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			sample_stage = enc_profile_start(sample != NULL);
 
 			uint32_t lambda_y = base_lambda;
+			uint32_t y_deadzone = y_quant_mode == 2 ? 10 : ac_deadzone_pct;
 			int weight = tuning && tuning->frequency == 4 ? 16 : 4;
-			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit)) {
+			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit || tuning->spectral_quant == 2)) {
 				const EncPhotoFeatures f = enc_photo_features(yuv, x0, y0);
 				const unsigned mask = f.activity * 256u / (256u + f.direction + f.chroma);
 				const unsigned scale = 64 * mask / (mask + 64);
 				weight = 8 - (int)(scale / 9);
-				if (tuning->local_lambda) lambda_y = (uint32_t)(((uint64_t)base_lambda * (224 + scale) + 128) >> 8);
+				if (tuning->spectral_quant == 2)
+					y_deadzone = f.direction >= 96 || f.gradient * 4 < (unsigned)qf.y1_ac ? 5 : 10;
+				if (tuning->local_lambda) {
+					unsigned factor = 224 + scale;
+					if (tuning->local_lambda == 2) {
+						if (f.direction >= 96 || f.gradient < 4) factor = 240;
+						else if (f.high > f.gradient) factor = 288;
+					}
+					lambda_y = (uint32_t)(((uint64_t)base_lambda * factor + 128) >> 8);
+				}
 			}
 			if (tuning && tuning->spatial) {
 				const unsigned activity = enc_vp8_luma_activity(yuv, x0, y0);
@@ -2454,7 +2470,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			const uint32_t lambda_i4 = tuning && tuning->step_lambda ?
 			    rdo_lambda_from_qindex((uint8_t)((qf.y1_dc + qf.y1_ac) / 2), lambda_mul, lambda_div) : lambda_y;
 			const EncBpredSearch search = {coeff_probs_override, sample, lambda_i4,
-			    qf.y1_dc, qf.y1_ac, quant.y1_dc, quant.y1_ac, y_quant_mode, ac_deadzone_pct, use_entropy_rate,
+			    qf.y1_dc, qf.y1_ac, quant.y1_dc, quant.y1_ac, y_quant_mode, y_deadzone, use_entropy_rate,
 			    fractional, tuning ? tuning->texture : 0, tuning ? tuning->frequency : 0, weight};
 			const unsigned gap = tuning ? tuning->shortlist_gap_pct : 0;
 			const int trace = tuning && tuning->trace_modes &&
@@ -2519,7 +2535,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				}
 				for (int i = 0; i < 16; ++i) y2[i] = y2q[i];
 				for (int n = 0; n < 16; ++n) {
-					rdo_quantize4x4_inplace(tmp[n], quant.y1_dc, quant.y1_ac, y_quant_mode, ac_deadzone_pct);
+					rdo_quantize4x4_inplace(tmp[n], quant.y1_dc, quant.y1_ac, y_quant_mode, y_deadzone);
 				}
 
 				// Rate term.
@@ -2797,7 +2813,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						return -1;
 					}
 					unsigned winner = 0;
-					if (count > 1) {
+					if (count > 1 && (!tuning->close_lookahead ||
+					    candidates[1].cost - candidates[0].cost <= lambda_i4)) {
 						uint8_t next[16], above[9], left[4];
 						fill4x4_clamped(next, yuv->y, yuv->y_stride, w, h, sx + 4, sy);
 						bpred_above(&recon, sx + 4, sy, x0, y0, sb_c + 1, above);
@@ -2828,14 +2845,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					}
 					EncBpredCandidate* best = &candidates[winner];
 
-					if (tuning && (tuning->ac_trellis & ENC_TRELLIS_BPRED)) {
+					if (tuning && ((tuning->ac_trellis & ENC_TRELLIS_BPRED) || tuning->tail_edit)) {
 						const uint64_t trellis_start = enc_profile_start(sample != NULL);
-						int changed = try_ac_trellis(best->coeff, src4, best->pred, qf.y1_dc, qf.y1_ac, 3, 0,
+						int changed = !tuning->tail_edit && try_ac_trellis(best->coeff, src4, best->pred, qf.y1_dc, qf.y1_ac, 3, 0,
 						                   left_has_ctx, above_has_ctx, lambda_y, coeff_probs_override, best->res, best->res,
 						                   tuning->ac_trellis);
-						if (tuning->edit) {
+						if (tuning->edit || tuning->tail_edit) {
 							const uint64_t start = enc_profile_start(sample != NULL);
-							const int edited = edit_ac(best, &search, src4, left_has_ctx, above_has_ctx);
+							const int edited = edit_ac(best, &search, src4, left_has_ctx, above_has_ctx, tuning->tail_edit);
 							if (sample) {
 								sample->edit_trials++;
 								sample->edits += edited;

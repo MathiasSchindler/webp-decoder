@@ -144,20 +144,20 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R24 | Optimize perceptually important coefficients selectively | [P3 - Sparse edits tested][cycle2] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R25 | Distill an offline perceptual teacher into integer rules | [P3 - Stump overfit][cycle2] | `scripts/fit_photo_policy.py`, `src/encoder_main.c` |
 | R26 | Optimize whole-image rate-distortion and target size | [P3 - Offline bounded search][cycle2] | `scripts/encode_budget.py`, `scripts/benchmark_encoder.py` |
-| R27 | Perceptual deblocking | [A - Gradient penalty tested; BA misses][cycle3] | `src/encoder/enc_loopfilter.c` |
-| R28 | Stable filter selection | [A - Near ties opt-in; Swift regression][cycle3] | `src/encoder/enc_loopfilter.c` |
-| R29 | Resolution-aware perceptual tuning | [A - Paired resizes measured; scale rule open][cycle3] | `src/encoder/enc_segmentation.c` |
-| R30 | Adaptive spectral quantization | B - Planned | `src/encoder/enc_recon.c` |
-| R31 | Content-adaptive chroma correction | B - Planned | `src/encoder/enc_chroma.c` |
-| R32 | Quantization-aware chroma correction | B - Planned | `src/encoder/enc_chroma.c` |
-| R33 | Local bit allocation | B - Planned | `src/encoder/enc_recon.c` |
-| R34 | Photographic policy selection | C - Planned | `src/encoder_main.c` |
-| R35 | Segmentation boundaries | C - Planned | `src/encoder/enc_segmentation.c` |
-| R36 | Decision-specific RD costs | C - Planned | `src/encoder/enc_recon.c` |
-| R37 | Selective coefficient rounding | C - Planned | `src/encoder/enc_quant.c`, `src/encoder/enc_recon.c` |
-| R38 | Neighbor prediction lookahead | D - Planned | `src/encoder/enc_recon.c` |
-| R39 | Offline perceptual fitting | D - Planned | `scripts/fit_photo_policy.py` |
-| R40 | Maximum-effort photo search | D - Planned | `scripts/encode_budget.py` |
+| R27 | Perceptual deblocking | [A - Detail tie-breaker measured; sharpness open][trials] | `src/encoder/enc_loopfilter.c` |
+| R28 | Stable filter selection | [A - Swift bypass; individual BA spikes remain][trials] | `src/encoder/enc_loopfilter.c` |
+| R29 | Resolution-aware perceptual tuning | [A - Photo gate tested across three scales][trials] | `src/encoder_main.c` |
+| R30 | Adaptive spectral quantization | [B - Direction/step trial; BA misses][trials] | `src/encoder/enc_recon.c` |
+| R31 | Content-adaptive chroma correction | [B - Local correction gate improved PSNR][trials] | `src/encoder/enc_chroma.c` |
+| R32 | Quantization-aware chroma correction | [B - Base-step proxy tested; token prediction open][trials] | `src/encoder/enc_chroma.c` |
+| R33 | Local bit allocation | [B - Weak S2 gain; BA regressed][trials] | `src/encoder/enc_recon.c` |
+| R34 | Photographic policy selection | [C - Directional dark routing promising; low-q risk][trials] | `src/encoder_main.c` |
+| R35 | Segmentation boundaries | [C - Isolated-ID smoothing neutral][trials] | `src/encoder/enc_segmentation.c` |
+| R36 | Decision-specific RD costs | [C - UV discount screened; full fit open][trials] | `src/encoder/enc_recon.c` |
+| R37 | Selective coefficient rounding | [C - Tail removal negligible][trials] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R38 | Neighbor prediction lookahead | [D - Close pairs expensive][trials] | `src/encoder/enc_recon.c` |
+| R39 | Offline perceptual fitting | [D - Two-policy rule verified; small validation gain][trials] | `scripts/fit_photo_policy.py` |
+| R40 | Maximum-effort photo search | [D - Seven-policy offline search tested][trials] | `scripts/encode_budget.py` |
 
 [research]: encoder.md#r01-r13-native-arm64-experiments
 [followup]: encoder.md#count-only-search-and-entropy-signaling
@@ -165,6 +165,7 @@ remain future work; these experiments add no decoder or runtime dependency.
 [cycle2]: encoder.md#r14-r26-photography-trials
 [preset]: encoder.md#perceptual-photo-preset
 [cycle3]: encoder.md#r27-r29-deblocking-and-resolution
+[trials]: encoder.md#r27-r40-photographic-trials
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -630,6 +631,11 @@ and matched-size crops. Require no confirmed breaches on independent data.
 Retain explicit overrides and check both automatic and fallback paths.
 
 ### R27 - Perceptually informed deblocking
+
+The [initial filter and scale tests][cycle3] and [follow-up screens][trials]
+are not closure of every criterion below. The eight confirmation and eight
+low-key scenes have now been used; reserve new scenes before further fitting.
+Prioritize dark-scene q1-25 and matched-size inspection of filter outliers.
 
 Keep the candidate set and sampling fixed. Compare pixel SSE with a penalty
 for losing source gradients near block boundaries. Distinguish artificial

@@ -27,15 +27,16 @@ static uint64_t reconstruct(const EncYuv420Image* im, const uint8_t* input, unsi
 	return error;
 }
 
-static uint8_t adjust(int value, int error, int n) {
+static uint8_t adjust(int value, int error, int n, int min_delta) {
 	int delta = error / (256 * n);
+	if (delta > -min_delta && delta < min_delta) return (uint8_t)value;
 	value += delta < -6 ? -6 : delta > 6 ? 6 : delta;
 	return (uint8_t)(value < 16 ? 16 : value > 240 ? 240 : value);
 }
 
-int enc_refine_chroma(EncYuv420Image* im, const uint8_t* input, unsigned channels, unsigned iterations) {
+int enc_refine_chroma(EncYuv420Image* im, const uint8_t* input, unsigned channels, unsigned iterations, int min_delta) {
 	if (!im || !input || !im->width || !im->height || im->width > 16383 || im->height > 16383 ||
-	    (channels != 3 && channels != 4) || im->uv_stride != (im->width + 1) / 2) {
+	    min_delta < 0 || (channels != 3 && channels != 4) || im->uv_stride != (im->width + 1) / 2) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -64,8 +65,8 @@ int enc_refine_chroma(EncYuv420Image* im, const uint8_t* input, unsigned channel
 					}
 				}
 				const size_t k = (size_t)(y / 2) * im->uv_stride + x / 2;
-				trial.u[k] = adjust(im->u[k], -38 * r - 74 * g + 112 * b, n);
-				trial.v[k] = adjust(im->v[k], 112 * r - 94 * g - 18 * b, n);
+				trial.u[k] = adjust(im->u[k], -38 * r - 74 * g + 112 * b, n, min_delta);
+				trial.v[k] = adjust(im->v[k], 112 * r - 94 * g - 18 * b, n, min_delta);
 			}
 		}
 		const uint64_t error = reconstruct(&trial, input, channels, rgb);

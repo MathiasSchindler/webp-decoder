@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
 			if (argc == 3) {
 				if (!strcmp(argv[2], "sharp")) rc = enc_yuv420_sharpen_chroma(&yuv);
 				else if (!strcmp(argv[2], "1") || !strcmp(argv[2], "2"))
-					rc = enc_refine_chroma(&yuv, img.data, img.channels, argv[2][0] - '0');
+					rc = enc_refine_chroma(&yuv, img.data, img.channels, argv[2][0] - '0', 0);
 				else rc = -1;
 			}
 			if (!rc) rc = write_conversion(&yuv);

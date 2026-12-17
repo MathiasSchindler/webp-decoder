@@ -145,10 +145,20 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
             "color preset did not select capped deblocking")
     require(encode(photo, *preset, "--no-loopfilter") == encode(photo, "--no-loopfilter", *preset),
             "filter override depends on preset argument order")
-    for trial in ("gradient", "stable", "gradient-stable"):
+    for trial in ("gradient", "stable", "gradient-stable", "detail-tie"):
         for override in ("--loopfilter-auto", "--loopfilter", "--no-loopfilter", "--loopfilter-soft"):
             require(encode(photo, "--photo-trial", trial, override) == encode(photo, override),
                     f"{trial} ignored {override}")
+    require(encode(small, "--photo-trial", "detail-tie") == encode(small),
+            "detail-tie changed fallback bytes")
+    require(encode(photo, "--photo-trial", "detail-tie") == encode(photo, "--photo-trial", "stable") != default,
+            "detail tie-breaker did not retain the gentler level on the weaver")
+    require(encode(photo, "--photo-trial", "fitted-pair") in
+            (encode(photo, "--photo-trial", "adaptive-band"), encode(photo, "--photo-trial", "close-pair")),
+            "fitted policy did not reproduce either branch")
+    for trial in ("directional", "smooth-map"):
+        require(encode(small, "--photo-trial", trial) == encode(small),
+                f"{trial} changed small-image fallback")
     levels = []
     for flags in ((), ("--photo-trial", "stable")):
         encode(photo, *flags)
@@ -314,7 +324,11 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
                  ("--rdo-adaptive",), ("--photo-trial", "masked"), ("--photo-trial", "edit"),
                  ("--photo-trial", "chroma2"), ("--photo-trial", "expand"),
                  ("--photo-trial", "joint"), ("--photo-trial", "y2"),
-                 ("--photo-trial", "perceptual"), ("--photo-trial", "strong")):
+                 ("--photo-trial", "perceptual"), ("--photo-trial", "strong"),
+                 ("--photo-trial", "adaptive-band"), ("--photo-trial", "chroma-gate"),
+                 ("--photo-trial", "chroma-step"), ("--photo-trial", "allocation"),
+                 ("--photo-trial", "uv-discount"), ("--photo-trial", "tail"),
+                 ("--photo-trial", "close-pair")):
         run(encoder, "--q", "35", *opts, png, a)
         run(encoder, "--q", "35", *opts, png, b)
         require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")

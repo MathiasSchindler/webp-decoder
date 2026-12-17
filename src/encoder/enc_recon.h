@@ -63,6 +63,7 @@ typedef struct {
 	int texture, spatial, early_i16, adaptive_search;
 	int frequency, local_lambda, duplicate, ordered, expansion, edit;
 	int spectral_quant, bound_i16;
+	int uv_discount, close_lookahead, tail_edit;
 	unsigned filter_policy;
 	EncProfile* profile;
 } EncBpredRdoTuning;

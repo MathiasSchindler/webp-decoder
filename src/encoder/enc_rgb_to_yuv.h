@@ -42,7 +42,8 @@ int enc_yuv420_from_rgb_libwebp(const uint8_t* rgb,
 
 int enc_yuv420_sharpen_chroma(EncYuv420Image* img);
 // Packed RGB(A) input and tightly packed planes from enc_yuv420_from_rgb_libwebp.
-int enc_refine_chroma(EncYuv420Image* img, const uint8_t* rgb, unsigned channels, unsigned iterations);
+// A positive min_delta skips corrections smaller than this many chroma levels.
+int enc_refine_chroma(EncYuv420Image* img, const uint8_t* rgb, unsigned channels, unsigned iterations, int min_delta);
 void enc_yuv420_free(EncYuv420Image* img);
 
 #ifdef __cplusplus

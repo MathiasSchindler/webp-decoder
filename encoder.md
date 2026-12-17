@@ -8,6 +8,108 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## R27-R40 photographic trials
+
+**Opt-in; no change to unflagged encoding.** Windows ARM64 Clang -O3,
+base `644f433` (`9369b85b0a71`), screening `f8844b4cafed`, final
+`467174a5319d`. See [commands](quality.md#r27-r40-reproduction).
+The initial 3,528 outputs used q25/50/75/90, the same 49 development photos
+and the paired-size method below. All passed dwebp parity, including 1,176
+hash matches against earlier default/preset scores. The final build replayed
+those controls, all 588 detail-tie files and 136 fitted decisions exactly.
+Windows Commons smoke passed; browser sample matched native in three modes.
+Linux x86-64 cross-linked (existing unused predictor warning), not executed.
+
+**R27-R29 `detail-tie`.** On the automatic photo path only, consider a
+gentler positive level within the R28 near-tie margin, but require a strict
+improvement in SSE plus lost-gradient energy. Unlike `gradient-stable`,
+gradient loss cannot override a clear SSE winner. Explicit filters bypass
+the trial. Small and dark fallback bytes are unchanged, including Swift 320.
+No equal-q size changes. Median paired S2 and bytes at matched S2:
+
+| Original set | 320 | 896 | 1920 |
+| --- | ---: | ---: | ---: |
+| 49 development | unchanged | +.124 / -.49% | +.092 / -.40% |
+| 8 new confirmation | unchanged | +.288 / -1.22% | +.105 / -.58% |
+
+The two 896 Butteraugli (BA) misses cleared on a paired q25..90 step-5
+grid: 146881886 -.015, 11301841 +.040. But individual losses reached
++.182 at q75 and +.336 at q40 respectively. Do not promote without visual
+review and an assessment of these tails. On the eight confirmation photos
+at 896 the paired median time ratio was 1.010 (IQR .934-1.060).
+The full perceptual preset still missed BA on one confirmation photo at
+each larger size and PSNR on two at 1920. A general scale rule remains open.
+
+**R30-R38 screen.** Each row is a separate `--photo-trial NAME` versus
+unflagged, not incremental gains. 49 originals at 896; matched-byte median
+score deltas, count of BA losses over .05 and matched-S2 rate change.
+Time is the median ratio at equal q on the six validation originals,
+three rotated repetitions after warmup. Ratios near one are noisy.
+
+| Trial | S2 | BA | PSNR dB | BA misses | Bytes % | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| R30 `adaptive-band` | +.232 | -.044 | -.011 | 11 | -.88 | 1.077 |
+| R31 `chroma-gate` | +.065 | .000 | +.119 | 10 | -.30 | 1.060 |
+| R32 `chroma-step` | +.007 | .000 | +.069 | 4 | -.03 | 1.046 |
+| R33 `allocation` | +.027 | +.016 | -.001 | 17 | -.10 | 1.023 |
+| R35 `smooth-map` | .000 | .000 | .000 | 11 | .00 | 1.005 |
+| R36 `uv-discount` | +.034 | .000 | +.003 | 5 | -.12 | 1.008 |
+| R37 `tail` | +.001 | .000 | .000 | 15 | -.01 | 1.027 |
+| R38 `close-pair` | +.183 | -.019 | +.031 | 17 | -.78 | 1.226 |
+
+- R30 narrows the spectral thresholds to 65/70/75 for directional or
+  low-gradient blocks relative to the luma step, otherwise 60/70/80.
+  R33 instead adjusts local lambda for directional, smooth or noisy blocks.
+- R31 skips near-neutral scenes and corrections below two chroma levels.
+  R32 uses `1 + floor(base AC step / 8)` instead, bypassing above six.
+  This is a proxy, not a simulation of segment quantization or emitted tokens.
+- R35 flips near-threshold interior IDs only if four original neighbors
+  agree. R36 reduces UV lambda by an eighth; per-plane fitting is still open.
+  R37 tests dropping only a final unit AC in scan order, without full trellis.
+  R38 computes actual right-neighbor costs for two candidates within one
+  luma lambda of each other. The speed cost rules out default use.
+
+**R34 `directional`.** Reconsider only dark fallback at q>0 and area
+>=262144. Require gradient >=4, directional imbalance >=80 and mixed
+difference below gradient on at least 1/64 of blocks and 1/6 of active
+blocks (gradient >=4). A frame-only 1/8 threshold never fired; 1/16
+switched three development photos at 896 but none at 1920. Normalizing
+by active area switched the same three at both sizes, leaving Elbrus,
+IC10 and the galaxy pair untouched. Freeze before testing eight additional
+low-key originals: five switched at 896 and three stayed byte-identical.
+
+| Switched originals only, 896, q25..90 step 5 | S2 | BA | PSNR dB | Matched-S2 bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Development (3) | +4.367 | -.690 | +.973 | -16.91% |
+| New low-key (5) | +4.064 | -.760 | +1.040 | -16.89% |
+
+All 14 distinct switched image/size pairs improved all three dense
+curve metrics. Four rotated warm runs at 896 vs saved baseline: changed
+wall ratio .754 (IQR .715-.825), cycles .742, peak working set 1.0004;
+six bypassed dark photos .971 wall, eight ordinary .996. Equal-q size
+growth reached 4.3% at q100. On 67308662, low-q BA changed from +.170
+on a sparse grid to -.282 using every q1..25; at q1 alone it worsened
+by 1.55 at 5,558 vs 5,466 bytes. Starting at q25 instead would shrink
+files 3-13% from q24 to q25 on the switched set. Keep opt-in pending
+low-rate visual checks, more night scenes and native Linux timings.
+
+**R39 `fitted-pair`.** Fit R30 vs R38 at 896 (28 training, six validation).
+Choose close-pair for integer mean block activity <=39, adaptive-band
+otherwise. All 136 C outputs matched the selected hashes. Validation mean
+S2 regret .040 vs .049 always adaptive-band and .103 always close-pair;
+worst .129 tied adaptive-band. Wall ratio 1.086. Too little gain to promote.
+
+**R40 `--max-effort`** (offline budget driver only). At .35/.65/1.2 bpp
+on Church, Elbrus and Swift at 896, all nine outputs met the cap and
+replayed exactly; a one-byte cap failed without output. Median utilization
+98.64%, 84-98 attempts, median 25.48 s including scoring under concurrent
+validation load, median peak encoder working set 13,582,336 bytes. Against
+R26 highest feasible q, median +1.410 S2 (9/9); against the same search
+with `perceptual`, eight ties and +.107 on Elbrus .65 via adaptive-band.
+Against cwebp 1.6.0 `-m 6 -sharp_yuv -af -pass 10 -size CAP`, all nine
+reference files fit; four wins, median -.235 S2. These are fixed caps,
+not identical sizes. More retries alone did not solve Swift.
+
 ## R27-R29 deblocking and resolution
 
 **Research only, defaults unchanged.** Use `--photo-trial gradient` to add

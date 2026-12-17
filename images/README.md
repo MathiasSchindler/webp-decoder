@@ -92,6 +92,8 @@ python scripts/prepare_commons_corpus.py --split training
 python scripts/prepare_commons_corpus.py --split validation
 python scripts/prepare_commons_corpus.py --split holdout
 python scripts/prepare_commons_corpus.py --split fog
+python scripts/prepare_commons_corpus.py --split confirm
+python scripts/prepare_commons_corpus.py --split lowkey
 ```
 
 Use `--offline` once originals are present. Downloads stop on errors, including
@@ -99,6 +101,14 @@ rate limits. The audit checks IDs, source hashes, URLs, pages and scene groups
 across splits; give related images the same `scene_group` when adding records.
 Inspect likely near-duplicates manually. The holdout was used for the frozen
 R01-R13 defaults; don't tune against its scores.
+
+The [confirmation split](commons-confirm-sources.json) adds eight Commons
+originals for the frozen R27-R29 filter experiment. Original downloads were
+checked against Commons file sizes and SHA-1 before pinning SHA-256. These
+images are not part of the routine smoke test or the R39 training set.
+The [low-key split](commons-lowkey-sources.json) separately checks R34
+on dark backgrounds and stage photography. Some originals are smaller
+than the requested edges; identical resizes are not independent examples.
 
 The separate [fog split](commons-fog-sources.json) adds four forest scenes
 for R14-R26. The [perceptual preset](../encoder.md#perceptual-photo-preset)

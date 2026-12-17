@@ -17,6 +17,9 @@ typedef enum {
     ENC_VP8_TOKEN_PROBS_ADAPTIVE2 = 2,
 } EncVp8TokenProbsMode;
 
+// Natural index of the last nonzero AC in scan order, or zero for no AC.
+int enc_vp8_last_ac(const int16_t coeffs[16]);
+
 typedef enum {
 	ENC_TOKEN_SERIAL,
 	ENC_TOKEN_PARALLEL,

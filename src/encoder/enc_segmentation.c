@@ -79,7 +79,7 @@ static uint8_t probability(size_t zeros, size_t total) {
 	return (uint8_t)(prob == 0 ? 1 : prob > 255 ? 255 : prob);
 }
 
-static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, int strength, int classes,
+static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, int strength, int classes, int smooth,
                               EncVp8Segmentation* out) {
 	if (!out) {
 		errno = EINVAL;
@@ -133,6 +133,13 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 		const unsigned v = variance[i];
 		ids[i] = classes == 2 ? v > threshold :
 		    (v > threshold / 2u) + (v > threshold * 2u) + (classes == 4 && v > threshold);
+		// Consult the original map, not already smoothed neighbours.
+		if (smooth && classes == 2 && i >= cols && i + cols < count && i % cols && i % cols + 1 < cols &&
+		    v * 4 >= threshold * 3u && v * 4 <= threshold * 5u) {
+			const int neighbours = (variance[i - 1] > threshold) + (variance[i + 1] > threshold) +
+			    (variance[i - cols] > threshold) + (variance[i + cols] > threshold);
+			if (neighbours == 0 || neighbours == 4) ids[i] = neighbours == 4;
+		}
 		groups[ids[i]]++;
 	}
 	free(variance);
@@ -164,14 +171,14 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 }
 
 int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 0, 4, 2, out);
+	return build_segmentation(yuv, qindex, 0, 4, 2, 0, out);
 }
 
 int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, int strength, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 1, strength, 2, out);
+	return build_segmentation(yuv, qindex, 1, strength, 2, 0, out);
 }
 
-int enc_vp8_segmentation_classes(const EncYuv420Image* yuv, int qindex, int strength, int classes,
+int enc_vp8_segmentation_classes(const EncYuv420Image* yuv, int qindex, int strength, int classes, int smooth,
                                  EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 1, strength, classes, out);
+	return build_segmentation(yuv, qindex, 1, strength, classes, smooth, out);
 }

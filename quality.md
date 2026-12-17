@@ -149,6 +149,48 @@ child working set on Windows. `--trial local`, `three`, `four`, `lambda6`
 or `lambda8` changes one allocation decision. A failed search means no
 tested candidate fit, not proof that the cap is impossible.
 
+## R27-R40 reproduction
+
+See the [trial results and limits](encoder.md#r27-r40-photographic-trials).
+Prepare the six development splits, `confirm` and `lowkey` as described in
+[images/README.md](images/README.md). Use a fresh output directory per run.
+With the reference tools on PATH and `S2` and `BA` pointing to the metric
+executables, repeat for `training` and `validation`:
+
+```sh
+split=training
+python scripts/benchmark_encoder.py --encoder build/encoder --decoder build/decoder \
+  --split "$split" --edges 896 --q 25 50 75 90 --runs 1 --timeout 60 \
+  --variant 'adaptive-band=--photo-trial adaptive-band' \
+  --variant 'close-pair=--photo-trial close-pair' \
+  --ssimulacra2 "$S2" --butteraugli "$BA" --out-dir "build/r39-$split"
+```
+
+Add `--variant 'NAME=--photo-trial NAME'` for each other trial in the
+results table. Use `--edges 320 896 1920` for `detail-tie` and `perceptual`;
+use the paired method described under [deblocking](encoder.md#r27-r29-deblocking-and-resolution)
+when sizes are identical. For R34 compare `directional`, `force` and
+unflagged on `training`, `evaluation` and `lowkey` at 896 and 1920 with
+`--profile`; separate changed and unchanged inputs by `photo_policy`.
+Recheck changed cases with `--q 25 30 35 40 45 50 55 60 65 70 75 80 85 90`.
+Do not count identical non-upscaled inputs twice.
+
+```sh
+python scripts/fit_photo_policy.py --encoder build/encoder \
+  --policies adaptive-band close-pair build/r39-training build/r39-validation
+python scripts/encode_budget.py --encoder build/encoder --max-effort \
+  --cap 65228 --timeout 40 --ssimulacra2 "$S2" --dwebp dwebp \
+  images/commons/evaluation/prepared/chinnathurai-church-le896.png build/best.webp
+```
+
+The optional maximum-effort driver runs seven independent bounded searches
+(`off`, `detail-tie`, `adaptive-band`, `perceptual`, `smooth-map`, `tail`,
+`close-pair`). It scores every feasible probe after decoding to PNG, ranks
+by SSIMULACRA2 with smaller bytes then lower q breaking ties, and checks
+the winning file's SHA-256 and size on replay. It is not exhaustive over
+all q values. The timeout applies per subprocess. External scoring is
+offline only; neither production encoder nor browser requires these tools.
+
 ## Encoder research tools
 
 Compare the automatic default with `--variant 'legacy=--rdo-legacy'`.

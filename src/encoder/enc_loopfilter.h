@@ -19,6 +19,7 @@ typedef struct {
 enum {
 	ENC_FILTER_GRADIENT = 1,
 	ENC_FILTER_STABLE = 2,
+	ENC_FILTER_DETAIL_TIE = 4,
 };
 
 // Deterministic loopfilter parameter selection.

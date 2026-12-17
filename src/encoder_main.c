@@ -177,13 +177,20 @@ static int has_photo_color(const EncYuv420Image* im) {
 	return 0;
 }
 
-static int photo_detail(const EncYuv420Image* im, int dump, int distilled) {
-	unsigned dark = 0, count = 0, brightness = 0;
+typedef enum { PHOTO_DUMP, PHOTO_DARK, PHOTO_DISTILLED, PHOTO_DIRECTIONAL, PHOTO_PAIR } PhotoDecision;
+
+static int photo_detail(const EncYuv420Image* im, PhotoDecision decision) {
+	unsigned dark = 0, count = 0, brightness = 0, edges = 0, active = 0;
+	uint64_t activity = 0;
+	const int dump = decision == PHOTO_DUMP;
 	if (dump) fmt_write_str(OS_STDERR, "x,y,activity,mean,gradient,direction,high,residual,chroma\n");
 	for (unsigned y = 0; y < im->height; y += 16) {
 		for (unsigned x = 0; x < im->width; x += 16) {
 			const EncPhotoFeatures f = enc_photo_features(im, x, y);
 			dark += f.mean < 64 && f.residual >= 2 && f.high <= f.gradient;
+			active += f.gradient >= 4;
+			edges += f.direction >= 80 && f.gradient >= 4 && f.high < f.gradient;
+			activity += f.activity;
 			brightness += f.mean;
 			count++;
 			if (dump) {
@@ -196,7 +203,10 @@ static int photo_detail(const EncYuv420Image* im, int dump, int distilled) {
 			}
 		}
 	}
-	return distilled ? brightness / count <= 82 : dark * 4 >= count;
+	if (decision == PHOTO_PAIR) return activity / count <= 39;
+	// Ignore flat backgrounds but require support across at least 1/64 of the frame.
+	if (decision == PHOTO_DIRECTIONAL) return edges * 64 >= count && edges * 6 >= active;
+	return decision == PHOTO_DISTILLED ? brightness / count <= 82 : dark * 4 >= count;
 }
 
 int main(int argc, char** argv) {
@@ -210,6 +220,7 @@ int main(int argc, char** argv) {
 	int automatic_search = 1;
 	const char* trial = NULL;
 	int perceptual = 0;
+	int smooth = 0, directional = 0, chroma_gate = 0, fitted_pair = 0;
 	int classes = 2, iterations = 0, force = 0, guard = 0, dump = 0, distilled = 0, photo_lambda = 7;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
@@ -596,7 +607,21 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "gradient")) tuning.filter_policy = ENC_FILTER_GRADIENT;
 		else if (!strcmp(trial, "stable")) tuning.filter_policy = ENC_FILTER_STABLE;
 		else if (!strcmp(trial, "gradient-stable")) tuning.filter_policy = ENC_FILTER_GRADIENT | ENC_FILTER_STABLE;
-		else if (!strcmp(trial, "magnitude")) tuning.frequency = 2;
+		else if (!strcmp(trial, "detail-tie")) tuning.filter_policy = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE;
+		else if (!strcmp(trial, "adaptive-band")) tuning.spectral_quant = 2;
+		else if (!strcmp(trial, "chroma-gate") || !strcmp(trial, "chroma-step")) {
+			iterations = 1;
+			chroma_gate = !strcmp(trial, "chroma-step") ? 2 : 1;
+		} else if (!strcmp(trial, "allocation")) tuning.local_lambda = 2;
+		else if (!strcmp(trial, "directional")) directional = 1;
+		else if (!strcmp(trial, "smooth-map")) smooth = 1;
+		else if (!strcmp(trial, "uv-discount")) tuning.uv_discount = 1;
+		else if (!strcmp(trial, "tail")) tuning.tail_edit = 1;
+		else if (!strcmp(trial, "fitted-pair")) fitted_pair = 1;
+		else if (!strcmp(trial, "close-pair")) {
+			lookahead = 2;
+			tuning.close_lookahead = 1;
+		} else if (!strcmp(trial, "magnitude")) tuning.frequency = 2;
 		else if (!strcmp(trial, "masked")) tuning.frequency = 3;
 		else if (!strcmp(trial, "haar")) tuning.texture = 4;
 		else if (!strcmp(trial, "duplicate")) tuning.duplicate = 1;
@@ -668,8 +693,15 @@ int main(int argc, char** argv) {
 	}
 	const int soft_filter = loopfilter_override == 3 ||
 	    (perceptual && loopfilter_override < 0 && has_photo_color(&yuv));
+	const int base_q = enc_vp8_qindex_from_quality_libwebp(quality);
+	int min_delta = 0;
+	if (chroma_gate) {
+		if (!has_photo_color(&yuv)) iterations = 0;
+		min_delta = chroma_gate == 1 ? 2 : 1 + vp8_ac_q(base_q) / 8;
+		if (min_delta > 6) iterations = 0;
+	}
 	if ((sharp_chroma && enc_yuv420_sharpen_chroma(&yuv) != 0) ||
-	    (iterations && enc_refine_chroma(&yuv, img.data, img.channels, iterations) != 0)) {
+	    (iterations && enc_refine_chroma(&yuv, img.data, img.channels, iterations, min_delta) != 0)) {
 		write_path_error(in_path, "chroma pre-emphasis failed");
 		enc_yuv420_free(&yuv);
 		enc_png_free(&img);
@@ -679,15 +711,23 @@ int main(int argc, char** argv) {
 
 	start = enc_profile_start(enable_profile);
 	EncVp8Segmentation segments = {0};
-	const int base_q = enc_vp8_qindex_from_quality_libwebp(quality);
 	int strength = 4;
-	if (dump) photo_detail(&yuv, 1, 0);
+	if (dump) photo_detail(&yuv, PHOTO_DUMP);
+	if (fitted_pair) {
+		if (photo_detail(&yuv, PHOTO_PAIR)) {
+			lookahead = 2;
+			tuning.close_lookahead = 1;
+		} else tuning.spectral_quant = 2;
+	}
 	if (distilled) {
 		ac_trellis = ENC_TRELLIS_BPRED;
-		tuning.edit = photo_detail(&yuv, 0, 1);
+		tuning.edit = photo_detail(&yuv, PHOTO_DISTILLED);
 	}
-	const int photo = automatic_search && mode == ENC_MODE_BPRED_RDO &&
-	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, 0, 0))));
+	int photo = automatic_search && mode == ENC_MODE_BPRED_RDO &&
+	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, PHOTO_DARK))));
+	if (directional && !photo && quality > 0 && (uint64_t)yuv.width * yuv.height >= 512u * 512u)
+		photo = photo_detail(&yuv, PHOTO_DIRECTIONAL);
+	if (!photo && (tuning.filter_policy & ENC_FILTER_DETAIL_TIE)) tuning.filter_policy = 0;
 	if (photo) {
 		tuning.single_pass = 1;
 		tuning.fractional = 1;
@@ -699,7 +739,7 @@ int main(int argc, char** argv) {
 		if (base_q < 20) strength = base_q < 8 ? 0 : base_q / 4 - 1;
 	}
 	if (enable_segmentation && (enable_segmentation >= 2
-	        ? enc_vp8_segmentation_classes(&yuv, base_q, strength, enable_segmentation, &segments)
+	        ? enc_vp8_segmentation_classes(&yuv, base_q, strength, enable_segmentation, smooth, &segments)
 	        : enc_vp8_segmentation_from_luma(&yuv, base_q, &segments)) != 0) {
 		write_path_error(in_path, "segmentation failed");
 		enc_yuv420_free(&yuv);

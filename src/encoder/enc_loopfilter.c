@@ -55,6 +55,7 @@ void enc_vp8_loopfilter_from_qindex(uint8_t qindex, EncVp8LoopFilterParams* out)
 typedef struct {
 	int level;
 	uint64_t error;
+	uint64_t lost_detail;
 } FilterTrial;
 
 enum { FILTER_TRIAL_COUNT = 5, FILTER_SAMPLE_LIMIT = 256 };
@@ -81,13 +82,13 @@ static void score_edge(const uint8_t* source, int source_step, const uint8_t* re
 			const int diff = (int)sample[k] - (int)original[k];
 			trials[i].error += (uint32_t)(diff * diff);
 		}
-		if (policy & ENC_FILTER_GRADIENT) {
+		if (policy & (ENC_FILTER_GRADIENT | ENC_FILTER_DETAIL_TIE)) {
 			// Penalize lost detail, not the removal of an artificial block step.
 			for (int k = 1; k < 8; k++) {
 				const int src = original[k] - original[k - 1];
 				const int dst = sample[k] - sample[k - 1];
 				const int loss = (src < 0 ? -src : src) - (dst < 0 ? -dst : dst);
-				if (loss > 0) trials[i].error += (uint32_t)(loss * loss);
+				if (loss > 0) trials[i].lost_detail += (uint32_t)(loss * loss);
 			}
 		}
 	}
@@ -122,8 +123,8 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 	const int base = out->level;
 	if (base == 0) return;
 	FilterTrial trials[FILTER_TRIAL_COUNT] = {
-		{base, 0}, {0, 0}, {(2 * base + 1) / 3, 0},
-		{clamp_u8(base + (base + 1) / 2, 0, 63), 0}, {clamp_u8(2 * base, 0, 63), 0},
+		{.level = base}, {.level = 0}, {.level = (2 * base + 1) / 3},
+		{.level = clamp_u8(base + (base + 1) / 2, 0, 63)}, {.level = clamp_u8(2 * base, 0, 63)},
 	};
 	const uint32_t width = source->width, height = source->height;
 	const uint32_t cols = (width + 15u) / 16u;
@@ -146,18 +147,24 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 		score_mb_plane(source->v, recon->v, source->uv_stride, recon->uv_stride,
 		               uv_w, uv_h, x, y, 8, subblocks, policy, trials);
 	}
+	if (policy & ENC_FILTER_GRADIENT) {
+		for (int i = 0; i < FILTER_TRIAL_COUNT; i++) trials[i].error += trials[i].lost_detail;
+	}
 	int best = 0;
 	for (int i = 1; i < FILTER_TRIAL_COUNT; i++) {
 		if (trials[i].error < trials[best].error) best = i;
 	}
 	// Isolated edges only approximate the full filtering pass.
-	if (trials[best].error * 1000u < trials[0].error * 997u) out->level = (uint8_t)trials[best].level;
+	int selected = trials[best].error * 1000u < trials[0].error * 997u ? best : 0;
 	if (policy & ENC_FILTER_STABLE) {
 		// Compare every candidate to the same minimum; never disable on a near tie.
 		for (int i = 0; i < FILTER_TRIAL_COUNT; i++) {
-			if (trials[i].level > 0 && trials[i].level < out->level &&
+			if (trials[i].level > 0 && trials[i].level < trials[selected].level &&
+			    (!(policy & ENC_FILTER_DETAIL_TIE) ||
+			     trials[i].error + trials[i].lost_detail < trials[selected].error + trials[selected].lost_detail) &&
 			    trials[i].error * 997u <= trials[best].error * 1000u)
-				out->level = (uint8_t)trials[i].level;
+				selected = i;
 		}
 	}
+	out->level = (uint8_t)trials[selected].level;
 }

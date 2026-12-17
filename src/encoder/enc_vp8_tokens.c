@@ -134,6 +134,11 @@ static inline unsigned coeff_path_nodes(CoeffTokenPath path, int prev_token_was_
 static const uint8_t coeff_bands[16] = {0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7};
 static const uint8_t zigzag[16] = {0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15};
 
+int enc_vp8_last_ac(const int16_t coeffs[16]) {
+	for (int i = 15; i > 0; i--) if (coeffs[zigzag[i]]) return zigzag[i];
+	return 0;
+}
+
 static const uint8_t Pcat1[] = {159, 0};
 static const uint8_t Pcat2[] = {165, 145, 0};
 static const uint8_t Pcat3[] = {173, 148, 140, 0};
