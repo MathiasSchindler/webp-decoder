@@ -71,6 +71,34 @@ pins the original bytes and attribution for:
 | [Milky way in Elbrus](https://commons.wikimedia.org/w/index.php?oldid=1259339443) | Smooth dark gradients, fine detail and noise | oliwok, CC BY 4.0 |
 | [Emerald swift](https://commons.wikimedia.org/w/index.php?oldid=1248410468) | Saturated natural textures and edges | Charles J. Sharp, CC BY-SA 4.0 |
 
+### Research splits
+
+The original two sets are now known development data. The separate
+[training](commons-training-sources.json), [validation](commons-validation-sources.json)
+and [holdout](commons-holdout-sources.json) manifests add 28, 6 and 5
+independent originals respectively. They do not enlarge `make test`.
+Each pins the original file, Commons page and metadata revision, attribution
+and license from Commons imageinfo. See the records for individual credits.
+Public-domain records cite the Commons revision rather than a license URL.
+Selection used Commons category members with imageinfo metadata, filtering
+JPEG originals to 100,000-6,500,000 bytes and a long edge of at least
+896 pixels. Reproduce the set from the pinned records, not a live category query.
+The preparation changes are the same as above; these splits generate a
+single q65 reference WebP per size. The benchmark creates its own quality grid.
+
+```sh
+python scripts/prepare_commons_corpus.py --check-splits
+python scripts/prepare_commons_corpus.py --split training
+python scripts/prepare_commons_corpus.py --split validation
+python scripts/prepare_commons_corpus.py --split holdout
+```
+
+Use `--offline` once originals are present. Downloads stop on errors, including
+rate limits. The audit checks IDs, source hashes, URLs, pages and scene groups
+across splits; give related images the same `scene_group` when adding records.
+Inspect likely near-duplicates manually. The holdout was used for the frozen
+R01-R13 defaults; don't tune against its scores.
+
 ## Attribution
 
 The [source records in AVIF2](https://github.com/MathiasSchindler/avif2-experiment/tree/2893d0499173cd1a74287e915baa1efa64e0a264/images/sources/commons)

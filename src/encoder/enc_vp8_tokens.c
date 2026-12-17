@@ -732,26 +732,74 @@ static int enc_block(EncBoolEncoder* e,
 
 	return current_has_coeffs;
 }
+static uint8_t edge_nonzero(const int16_t* block) {
+	for (unsigned i = 0; i < 16; i++) if (block[i]) return 1;
+	return 0;
+}
+
+int enc_vp8_mb_has_coeffs(const int16_t* mb) {
+	for (unsigned i = 0; i < 25 * 16; i++) if (mb[i]) return 1;
+	return 0;
+}
+
+void enc_vp8_commit_edges(EncTokenEdge* left, EncTokenEdge* above, const int16_t* mb, int i16) {
+	if (i16) left->y2 = above->y2 = edge_nonzero(mb);
+	for (unsigned i = 0; i < 4; i++) {
+		left->y[i] = edge_nonzero(mb + 16 * (4 + 4 * i));
+		above->y[i] = edge_nonzero(mb + 16 * (13 + i));
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		left->u[i] = edge_nonzero(mb + 16 * (18 + 2 * i));
+		above->u[i] = edge_nonzero(mb + 16 * (19 + i));
+		left->v[i] = edge_nonzero(mb + 16 * (22 + 2 * i));
+		above->v[i] = edge_nonzero(mb + 16 * (23 + i));
+	}
+}
+
+static uint32_t coder_progress_q8(const EncBoolEncoder* e, uint32_t* range) {
+	const uint32_t shifts = (uint32_t)e->size * 8u + 24u - (uint32_t)e->bit_count;
+	const uint32_t bits = shifts * 256u + cost_prob_q8(e->range) - cost_prob_q8(*range);
+	*range = e->range;
+	return bits;
+}
+
+uint32_t enc_vp8_replay_bpred(uint32_t* range, uint8_t left, uint8_t above, const int16_t block[16],
+                             const uint8_t probs[4][8][3][11]) {
+	uint8_t scratch[16 * 32];
+	EncBoolEncoder e;
+	enc_bool_init_bounded(&e, scratch, sizeof(scratch));
+	e.range = *range;
+	enc_block(&e, probs ? probs[3] : default_coeff_probs[3], 0, left, above, block);
+	return coder_progress_q8(&e, range);
+}
+
 uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 								const int16_t* mb_coeffs,
-								const uint8_t coeff_probs_override[4][8][3][11]) {
+								const uint8_t coeff_probs_override[4][8][3][11],
+								const EncTokenEdge* left, const EncTokenEdge* above,
+								uint32_t* range) {
 	if (!mb_coeffs) return 0;
 	const uint8_t (*coeff_probs)[8][3][num_dct_tokens - 1] = coeff_probs_override ? coeff_probs_override : default_coeff_probs;
 
+	// At most 11 token decisions, 11 extra bits and a sign per coefficient,
+	// each requiring at most eight shifts. No per-candidate heap allocation.
+	uint8_t scratch[25 * 16 * 23 + 4];
 	EncBoolEncoder e;
-	enc_bool_init(&e);
+	enc_bool_init_bounded(&e, scratch, sizeof(scratch));
+	if (range) e.range = *range;
 
 	const int has_y2 = (ymode != (int)VP8_B_PRED);
 
-	// Y2 (external contexts assumed 0)
 	if (has_y2) {
-		(void)enc_block(&e, coeff_probs[1], /*first_coeff=*/0, /*left_has=*/0, /*above_has=*/0, mb_coeffs);
+		(void)enc_block(&e, coeff_probs[1], 0, left ? left->y2 : 0, above ? above->y2 : 0, mb_coeffs);
 	}
 
 	// Y blocks
 	{
 		uint8_t above_y[4] = {0, 0, 0, 0};
 		uint8_t left_y[4] = {0, 0, 0, 0};
+		if (above) memcpy(above_y, above->y, 4);
+		if (left) memcpy(left_y, left->y, 4);
 		uint8_t y_has[4][4];
 		for (int rr = 0; rr < 4; rr++) for (int cc = 0; cc < 4; cc++) y_has[rr][cc] = 0;
 
@@ -772,6 +820,8 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 	{
 		uint8_t above_u[2] = {0, 0};
 		uint8_t left_u[2] = {0, 0};
+		if (above) memcpy(above_u, above->u, 2);
+		if (left) memcpy(left_u, left->u, 2);
 		uint8_t u_has[2][2] = {{0, 0}, {0, 0}};
 		const int16_t* u = mb_coeffs + 16 + (16 * 16);
 		for (int rr = 0; rr < 2; rr++) {
@@ -788,6 +838,8 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 	{
 		uint8_t above_v[2] = {0, 0};
 		uint8_t left_v[2] = {0, 0};
+		if (above) memcpy(above_v, above->v, 2);
+		if (left) memcpy(left_v, left->v, 2);
 		uint8_t v_has[2][2] = {{0, 0}, {0, 0}};
 		const int16_t* v = mb_coeffs + 16 + (16 * 16) + (4 * 16);
 		for (int rr = 0; rr < 2; rr++) {
@@ -800,10 +852,9 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 		}
 	}
 
+	if (range) return coder_progress_q8(&e, range);
 	enc_bool_finish(&e);
-	uint32_t bits_q8 = (uint32_t)((enc_bool_size(&e) * 8u) << 8);
-	enc_bool_free(&e);
-	return bits_q8;
+	return (uint32_t)(enc_bool_size(&e) << 11);
 }
 
 // --- Coefficient probability adaptation (keyframes only) ---
@@ -1833,13 +1884,7 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 		uint32_t non_skipped = 0;
 		for (uint32_t mb_i = 0; mb_i < mb_total; mb_i++) {
 			const int16_t* mb = coeffs + (size_t)mb_i * coeffs_per_mb;
-			int any = 0;
-			for (size_t i = 0; i < coeffs_per_mb; i++) {
-				if (mb[i] != 0) {
-					any = 1;
-					break;
-				}
-			}
+			const int any = enc_vp8_mb_has_coeffs(mb);
 			mb_skip_coeff[mb_i] = any ? 0u : 1u;
 			if (any) non_skipped++;
 		}
@@ -1863,6 +1908,11 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 		prob_override = (const uint8_t (*)[8][3][num_dct_tokens - 1])coeff_probs;
 	}
 	ENC_PROFILE_ADD(profile, final_probs_ns, probs_start);
+	if (profile && profile->pass_mbs && prob_override) {
+		const uint8_t* first = (const uint8_t*)profile->first_probs;
+		const uint8_t* final = (const uint8_t*)coeff_probs;
+		for (size_t i = 0; i < sizeof(coeff_probs); i++) profile->changed_probs += first[i] != final[i];
+	}
 
 	const uint64_t header_start = enc_profile_start(profile != NULL);
 	EncBoolEncoder p0;
@@ -1918,6 +1968,35 @@ int enc_vp8_build_keyframe_intra_coeffs_ex_probs(uint32_t width,
 	if (enc_tokens_for_grid(tok, token_partitions, mb_cols, mb_rows, y_modes, coeffs,
 	                       active_probs, mb_skip_coeff) != 0) goto free_tokens;
 	ENC_PROFILE_ADD(profile, token_ns, token_start);
+	if (profile && profile->verify_replay) {
+		EncTokenEdge top[1024] = {0};
+		uint32_t range[VP8_MAX_TOKEN_PARTITIONS];
+		uint64_t progress[VP8_MAX_TOKEN_PARTITIONS] = {0};
+		for (unsigned i = 0; i < token_partitions; i++) range[i] = 255;
+		if (mb_cols > 1024) {
+			errno = EINVAL;
+			goto free_tokens;
+		}
+		for (unsigned r = 0; r < mb_rows; r++) {
+			EncTokenEdge left = {0};
+			const unsigned p = vp8_token_partition_for_row(r, token_partitions);
+			for (unsigned c = 0; c < mb_cols; c++) {
+				const size_t i = (size_t)r * mb_cols + c;
+				const int16_t* mb = coeffs + i * coeffs_per_mb;
+				if (!mb_skip_coeff || !mb_skip_coeff[i])
+					progress[p] += enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(
+					    y_modes[i], mb, active_probs, &left, &top[c], &range[p]);
+				enc_vp8_commit_edges(&left, &top[c], mb, y_modes[i] != 4);
+			}
+		}
+		for (unsigned p = 0; p < token_partitions; p++) {
+			const uint64_t shifts = tok[p].size * 8u + 24u - (unsigned)tok[p].bit_count;
+			if (range[p] != tok[p].range || progress[p] != shifts * 256 + cost_prob_q8(range[p]) - cost_prob_q8(255)) {
+				errno = EINVAL;
+				goto free_tokens;
+			}
+		}
+	}
 	const size_t uncompressed = 10;
 	const size_t sizes_off = uncompressed + p0_size;
 	size_t total = sizes_off + 3u * (token_partitions - 1u);

@@ -257,18 +257,26 @@ void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_st
                         int plane_idx, int first_coeff, uint8_t left_has, uint8_t above_has,
                         uint32_t lambda, const uint8_t coeff_probs_override[4][8][3][11]);
 
-// Dry-run coefficient token bitcount using the actual VP8 bool encoder.
-//
-// This is intended for encoder-side RDO experiments. It encodes only coefficient
-// tokens (no mode signaling) for a single macroblock, assuming external contexts
-// are 0 (i.e. left/above blocks outside the macroblock are treated as all-zero).
-//
-// Returns a cost in Q8 "bits" (1 bit == 256).
-//
-// If coeff_probs_override is NULL, this falls back to the default tables.
+// Nonzero coefficient contexts at one macroblock boundary.
+typedef struct {
+	uint8_t y[4], u[2], v[2], y2;
+} EncTokenEdge;
+
+void enc_vp8_commit_edges(EncTokenEdge* left, EncTokenEdge* above, const int16_t* mb, int i16);
+int enc_vp8_mb_has_coeffs(const int16_t* mb);
+
+// Measure normalized coder progress without flushing. Only range affects the
+// next symbol's length; carry and pending bytes affect its representation.
+uint32_t enc_vp8_replay_bpred(uint32_t* range, uint8_t left, uint8_t above, const int16_t block[16],
+                             const uint8_t probs[4][8][3][11]);
+
+// A NULL edge pair models zero incoming contexts. A non-NULL range selects
+// unflushed Q8 progress and receives the outgoing arithmetic interval width.
 uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
                                                         const int16_t* mb_coeffs,
-                                                        const uint8_t coeff_probs_override[4][8][3][11]);
+                                                        const uint8_t coeff_probs_override[4][8][3][11],
+                                                        const EncTokenEdge* left, const EncTokenEdge* above,
+                                                        uint32_t* range);
 
 #ifdef __cplusplus
 }

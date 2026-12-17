@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "long_edges": [
+    320,
+    896,
+    1920
+  ],
+  "qualities": [
+    65
+  ],
+  "sources": [
+    {
+      "id": "commons-115821086",
+      "category": "wildlife",
+      "split": "holdout",
+      "title": "Lince ibérico (Lynx pardinus), Almuradiel, Ciudad Real, España, 2021-12-19, DD 02.jpg",
+      "creator": "Diego Delso",
+      "attribution": "Diego Delso",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Lince_ib%C3%A9rico_(Lynx_pardinus),_Almuradiel,_Ciudad_Real,_Espa%C3%B1a,_2021-12-19,_DD_02.jpg",
+      "metadata_revision": "https://commons.wikimedia.org/w/index.php?oldid=1268302505",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/22/Lince_ib%C3%A9rico_%28Lynx_pardinus%29%2C_Almuradiel%2C_Ciudad_Real%2C_Espa%C3%B1a%2C_2021-12-19%2C_DD_02.jpg",
+      "bytes": 4475124,
+      "sha256": "31a4885b294119b956fdd38f2c8f58350e59eb926c4d9e4d172296dc8d74acc6",
+      "width": 2573,
+      "height": 3859,
+      "scene_group": "commons-115821086"
+    },
+    {
+      "id": "commons-165214832",
+      "category": "vegetation",
+      "split": "holdout",
+      "title": "Blueten 002 2021 08 23.jpg",
+      "creator": "Friedrich Haag",
+      "attribution": "Friedrich Haag",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Blueten_002_2021_08_23.jpg",
+      "metadata_revision": "https://commons.wikimedia.org/w/index.php?oldid=1126180126",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/1e/Blueten_002_2021_08_23.jpg",
+      "bytes": 3253215,
+      "sha256": "976927c16aaf98349608b12eb6b6bbf49619cc614a9c51ccefe3bce2b3bf0403",
+      "width": 4007,
+      "height": 4007,
+      "scene_group": "commons-165214832"
+    },
+    {
+      "id": "commons-42025729",
+      "category": "vegetation",
+      "split": "holdout",
+      "title": "Bumblebee on Lavender Blossom.JPG",
+      "creator": "Martin Falbisoner",
+      "attribution": "Martin Falbisoner",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Bumblebee_on_Lavender_Blossom.JPG",
+      "metadata_revision": "https://commons.wikimedia.org/w/index.php?oldid=1195107122",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/0/00/Bumblebee_on_Lavender_Blossom.JPG",
+      "bytes": 3736989,
+      "sha256": "7dd85e3ae29aae5411d0c59adb33c1dd8047404870044f9a4f203a4e770a8106",
+      "width": 2077,
+      "height": 2557,
+      "scene_group": "commons-42025729"
+    },
+    {
+      "id": "commons-45246844",
+      "category": "people",
+      "split": "holdout",
+      "title": "20151030 Syrians and Iraq refugees arrive at Skala Sykamias Lesvos Greece 2.jpg",
+      "creator": "Ggia",
+      "attribution": "Ggia",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:20151030_Syrians_and_Iraq_refugees_arrive_at_Skala_Sykamias_Lesvos_Greece_2.jpg",
+      "metadata_revision": "https://commons.wikimedia.org/w/index.php?oldid=1294990253",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/5/52/20151030_Syrians_and_Iraq_refugees_arrive_at_Skala_Sykamias_Lesvos_Greece_2.jpg",
+      "bytes": 6040164,
+      "sha256": "7a1c6a25b795a5769353db93b0be6e0b7d7821c5856c045218b7d073a7985d78",
+      "width": 5000,
+      "height": 3337,
+      "scene_group": "commons-45246844"
+    },
+    {
+      "id": "commons-129633194",
+      "category": "people",
+      "split": "holdout",
+      "title": "Copper bleach.jpg",
+      "creator": "Summering2018",
+      "attribution": "Summering2018",
+      "commons_page": "https://commons.wikimedia.org/wiki/File:Copper_bleach.jpg",
+      "metadata_revision": "https://commons.wikimedia.org/w/index.php?oldid=1179507286",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/Copper_bleach.jpg",
+      "bytes": 4826989,
+      "sha256": "1cd2852d7eea6ddb0abc2ccb0128ca8198bf7b8704d87add3b19204dc9e904ad",
+      "width": 2972,
+      "height": 2232,
+      "scene_group": "commons-129633194"
+    }
+  ]
+}

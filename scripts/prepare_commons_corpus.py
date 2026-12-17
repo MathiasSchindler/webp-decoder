@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "images" / "commons-sources.json"
 EVALUATION_SOURCES = ROOT / "images" / "commons-evaluation-sources.json"
 CORPUS = ROOT / "images" / "commons"
+SPLITS = ("tuning", "evaluation", "training", "validation", "holdout")
 USER_AGENT = "webp-decoder-corpus/1.0 (https://github.com/MathiasSchindler/webp-decoder)"
 CHUNK_SIZE = 1 << 20
 RESIZE = ["-auto-orient", "-colorspace", "sRGB", "-filter", "Lanczos"]
@@ -83,7 +84,40 @@ def output_record(staged, destination, output, source_id, long_edge, quality=Non
 
 
 def corpus_paths(split):
-    return (SOURCES, CORPUS) if split == "tuning" else (EVALUATION_SOURCES, CORPUS / "evaluation")
+    if split not in SPLITS:
+        raise ValueError(f"unknown split: {split}")
+    if split == "tuning":
+        return SOURCES, CORPUS
+    if split == "evaluation":
+        return EVALUATION_SOURCES, CORPUS / split
+    return ROOT / "images" / f"commons-{split}-sources.json", CORPUS / split
+
+
+def check_splits():
+    seen = {}
+    for split in SPLITS:
+        manifest, _ = corpus_paths(split)
+        sources = json.loads(manifest.read_text(encoding="utf-8"))["sources"]
+        categories = {}
+        for source in sources:
+            if split in ("training", "validation", "holdout"):
+                required = ("id", "sha256", "url", "commons_page", "scene_group", "category",
+                            "metadata_revision", "creator", "attribution", "license")
+                if source.get("split") != split or not all(source.get(k) for k in required):
+                    raise ValueError(f"{split}: incomplete or misplaced record {source.get('id')}")
+                if source["license"] != "Public domain" and not source.get("license_url"):
+                    raise ValueError(f"{source['id']}: missing license URL")
+            for key in ("id", "sha256", "url", "commons_page", "scene_group"):
+                if key not in source:
+                    continue
+                owner = seen.setdefault((key, source[key]), split)
+                if owner != split:
+                    raise ValueError(f"{source['id']}: {key} overlaps {owner} and {split}")
+            category = source.get("category", "legacy")
+            categories[category] = categories.get(category, 0) + 1
+        if not sources or len({s["id"] for s in sources}) != len(sources):
+            raise ValueError(f"{split}: empty manifest or duplicate scene IDs")
+        print(f"{split}: {len(sources)} scenes {categories}")
 
 
 def prepare(manifest_path, output, fetch_only, offline):
@@ -103,8 +137,13 @@ def prepare(manifest_path, output, fetch_only, offline):
         "sources": manifest["sources"],
         "originals": [],
     }
+    downloaded = False
     for source in manifest["sources"]:
         original = output / "originals" / f"{source['id']}.jpg"
+        if not offline and not original.exists():
+            if downloaded:
+                time.sleep(5)
+            downloaded = True
         acquire(source, original, offline)
         provenance["originals"].append({"source": source["id"], "path": original.relative_to(output).as_posix()})
         print(f"Verified {original}")
@@ -150,12 +189,16 @@ def prepare(manifest_path, output, fetch_only, offline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--split", choices=("tuning", "evaluation"), default="tuning")
+    parser.add_argument("--split", choices=SPLITS, default="tuning")
+    parser.add_argument("--check-splits", action="store_true", help="audit source identities without downloading")
     parser.add_argument("--out-dir", type=Path, help="override the selected split's output directory")
     parser.add_argument("--fetch-only", action="store_true", help="verify originals without running image tools")
     parser.add_argument("--offline", action="store_true", help="reuse verified originals; never download")
     args = parser.parse_args()
     try:
+        if args.check_splits:
+            check_splits()
+            return 0
         manifest, output = corpus_paths(args.split)
         prepare(manifest, (args.out_dir or output).resolve(), args.fetch_only, args.offline)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

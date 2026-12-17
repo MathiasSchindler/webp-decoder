@@ -237,7 +237,10 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
     a, b = scratch / "rdo-trial.webp", scratch / "rdo-trial-repeat.webp"
     for opts in (("--trellis",), ("--trellis-i16",), ("--trellis-uv",), ("--rdo-reuse",),
                  ("--trellis", "--trellis-fast"), ("--chroma-sharp",), ("--segmentation-detail",),
-                 ("--rdo-lookahead", "2"), ("--rdo-lookahead", "4"), ("--rdo-shortlist-gap", "120")):
+                 ("--rdo-lookahead", "2"), ("--rdo-lookahead", "4"), ("--rdo-shortlist-gap", "120"),
+                 ("--rdo-single",), ("--rdo-fast-first",), ("--rdo-fractional",), ("--rdo-contexts", "--mb-skip"),
+                 ("--rdo-step-lambda", "--segmentation"), ("--rdo-texture", "4"), ("--rdo-spatial",),
+                 ("--rdo-adaptive",)):
         run(encoder, "--q", "35", *opts, png, a)
         run(encoder, "--q", "35", *opts, png, b)
         require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")
@@ -247,8 +250,29 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
     _, trace = run(encoder, "--q", "35", "--rdo-trace", png, b)
     rows = trace.splitlines()
     require(len(rows) > 1 and rows[0].startswith(b"pass,mb,block,qindex,satd0,") and
-            all(len(row.split(b",")) == 24 for row in rows), "invalid exhaustive candidate trace")
+            all(len(row.split(b",")) == 69 for row in rows), "invalid exhaustive candidate trace")
     require(a.read_bytes() == b.read_bytes(), "RDO tracing changed WebP bytes")
+    flags = ("--partitions", "4", "--mb-skip", "--rdo-contexts", "--rdo-fractional")
+    run(encoder, *flags, png, b)
+    reference = b.read_bytes()
+    run(encoder, "--rdo-trace", *flags, png, b)
+    require(b.read_bytes() == reference, "partitioned RDO replay changed WebP bytes")
+    for q in ("0", "100"):
+        run(encoder, "--q", q, "--rdo-step-lambda", "--rdo-trace", *flags, png, b)
+        compare_oracle(b, width, height, decoder, dwebp, scratch / "trial.ppm", scratch / "trial-ref.ppm",
+                       source=png)
+    for opts in (("--rdo-early-i16",), ("--rdo-texture", "0")):
+        run(encoder, "--q", "35", *opts, png, b)
+        require(a.read_bytes() == b.read_bytes(), f"{opts}: exact optimization changed bytes")
+    for opts in (("--rdo-single", "--rdo-fast-first"), ("--rdo-texture", "17"),
+                 ("--rdo-contexts", "--mode", "dc")):
+        run(encoder, *opts, png, b, status=2)
+    grid, _ = run(decoder, "-dump_mb", a, "csv")
+    count = ((width + 15) // 16) * ((height + 15) // 16)
+    require(len(grid.splitlines()) == count + 1 and all(len(row.split(b",")) == 42 for row in grid.splitlines()),
+            "incomplete macroblock grid")
+    probs, _ = run(decoder, "-dump_mb", a, "probs")
+    require(len(probs) == 1056, "incomplete coefficient probability table")
     print(f"RDO trials passed ({png.name}): deterministic options, reference parity, and trace parity")
 
 

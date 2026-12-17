@@ -79,6 +79,79 @@ for timing. Try the fitted threshold using `--rdo-shortlist-gap N` in
 regular, untraced encodes. If quality is high (qindex below 12), the
 shortlist falls back to exhaustive search.
 
+## Encoder research tools
+
+Use [the research splits](images/README.md#research-splits). Keep separate
+output directories for each run. `--reference-methods 0 2 4 6` adds three
+speed/quality references to method 4. In `curves.csv`,
+`matched_score_time_ratio` compares trial / default CLI time on the common
+score interval. It integrates log time on the same non-dominated samples
+as the size comparison, not the fastest time at each score.
+
+```sh
+python scripts/benchmark_encoder.py --split validation --edges 320 896 \
+  --q 25 50 75 90 --runs 3 --profile --baseline-encoder PATH_TO_OLD_ENCODER \
+  --variant 'single=--rdo-single' --variant 'fractional=--rdo-fractional' \
+  --variant 'combined=--rdo-single --rdo-fractional' --variant 'adaptive=--rdo-adaptive' \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2 --out-dir build/test-artifacts/validation
+python scripts/benchmark_encoder_exact.py --baseline PATH_TO_OLD_ENCODER \
+  --variant 'current=PATH_TO_CURRENT_ENCODER' \
+  --variant 'early=PATH_TO_CURRENT_ENCODER --rdo-early-i16' --out build/test-artifacts/exact.csv
+python scripts/train_encoder_shortlist.py --training-split training --validation-split validation \
+  --edges 320 --q 25 50 75 90 --out-dir build/test-artifacts/fit
+python scripts/compare_encoder_maps.py --split evaluation --scene elbrus-milky-way \
+  --conversion PATH_TO_ENC_CONVERSION --out-dir build/test-artifacts/maps
+```
+
+The exact runner checks hashes for warmup and measured encodes. On Windows
+ARM64 it also records process cycles and peak working set. Use `--profile`
+separately: analysis + assembly approximates the YUV-to-VP8 path (include
+segmentation if enabled); add RGB conversion for RGB input. These stage
+times exclude process startup and output. Profiling keeps first-pass arrays
+longer to compare decisions; don't use it to estimate production memory.
+`sample_candidates` counts evaluated modes; `sample_pruned` counts those
+rejected before rate evaluation, and `sample_skipped_modes` counts modes
+not evaluated. `early_blocks` counts remaining 4x4 blocks skipped by I16.
+`sample_changed_boundaries` counts sampled macroblocks with a changed
+right or bottom luma edge between passes. Divide by half `sample_macroblocks`
+for two-pass runs. `changed_b` counts subblock changes only for shared B_PRED
+macroblocks; coefficient changes count individual levels.
+
+The map tool searches all integer method-4 qualities for the nearest file
+size, records the actual byte gap, checks `webpinfo` and `dwebp`, and emits
+per-block CSVs, RGB images, probabilities and a summary. `nz0` through
+`nz15` count nonzeros at natural luma coefficient positions; `b0` through
+`b15` use sentinel 10 for I16. Error sums exclude padded pixels. The optional
+`enc_conversion` tool (`make enc_conversion` on Linux x86-64, `-Research`
+on Windows) adds an uncompressed I420 round trip through decoder upsampling.
+The reference route timings include file I/O and require byte-identical
+`cwebp` output from PNG, RGB (BMP on Windows, PPM elsewhere) and I420.
+
+`--rdo-trace` now also reports per-mode SSE, estimated and replayed token
+costs and signaling charges (Q8 bits), incoming coefficient flags, lambda,
+winner and the adaptive rule's trial count. The replay uses the pass's
+probabilities and actual incoming interval width. It counts normalization
+shifts plus an approximate log-range correction, not flushed block sizes.
+The chosen path is checked against each final token partition's unflushed
+length and range using the final probabilities. Local regret holds the
+signal model fixed and does not predict effects on later blocks.
+
+| Dry-run `bpred-rdo` experiment | Behavior |
+|---|---|
+| `--rdo-single` | Pack first-pass decisions with adapted probabilities |
+| `--rdo-fast-first` | Use a two-mode SATD shortlist above the high-quality fallback and proxy rates in pass one |
+| `--rdo-fractional` | Keep sub-byte coefficient costs and avoid dry-run flush rounding |
+| `--rdo-contexts` | Use incoming coefficient activity for Y2, luma and chroma |
+| `--rdo-step-lambda` | Derive local I4 and UV lambda from quantization steps; retain common final comparison |
+| `--rdo-early-i16` | Stop losing B_PRED branches using accumulated distortion and signaling only |
+| `--rdo-texture N` | Add horizontal/vertical Haar magnitude error, weight N/16 (0..16) |
+| `--rdo-spatial` | Adjust lambda by local luma activity without signaling segments |
+| `--rdo-adaptive` | Allow one extra lambda of regret after the first four modes, except at high quality |
+
+Run these without trellis, lookahead, reuse or SATD shortlist flags. Pass
+policies are mutually exclusive and require adaptive probabilities. The
+new cost trials bound the lambda multiplier/divisor ratio to 16.
+
 ### December 2026 pilot at 896 pixels
 
 The first run used qualities 20 through 90 in steps of 10, caps of

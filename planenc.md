@@ -116,6 +116,21 @@ remain future work; these experiments add no decoder or runtime dependency.
 | 16 | Hardening/fuzzing | Not started | cross-cutting |
 | 21 | Reuse inverse-transform work in DC refinement | Exact shortcuts implemented; Linux native timing open | `src/encoder/enc_recon.c`, `src/vp8/` |
 | 28 | Train a cheap candidate shortlist offline | Trace, fit, and opt-in shortlist implemented; speed gate missed | `src/encoder/enc_recon.c`, `scripts/train_encoder_shortlist.py` |
+| R01 | Expand Commons coverage and reserve a fresh holdout | [45 originals; more categories needed][research] | `images/`, `scripts/prepare_commons_corpus.py` |
+| R02 | Profile native encoder and libwebp costs | [ARM64 measured; Linux counters open][research] | `scripts/benchmark_encoder.py`, `src/encoder_main.c` |
+| R03 | Compare VP8 bitstream decisions spatially | [Implemented and measured][research] | `src/decoder/`, `scripts/compare_encoder_maps.py` |
+| R04 | Measure rate prediction errors and decision regret | [Coefficient replay verified][research] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R05 | Measure the value of adaptive re-analysis | [Measured; keep two passes][research] | `src/encoder/enc_recon.c` |
+| R06 | Unify rate precision and coefficient contexts | [Opt-in; outliers remain][research] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R07 | Calibrate decision-specific lambda values | [I4/UV trials; trellis fit open][research] | `src/encoder/enc_recon.c`, `scripts/` |
+| R08 | Try I16 first and terminate losing searches early | [Exact signal bound promoted; branch cutoff opt-in][research] | `src/encoder/enc_recon.c` |
+| R09 | Reduce first-pass analysis work | [Single and cheap passes opt-in][research] | `src/encoder/enc_recon.c` |
+| R10 | Evaluate perceptual texture distortion | [Haar trial opt-in][research] | `src/encoder/enc_recon.c` |
+| R11 | Improve spatial bit allocation (M11) | [Activity lambda opt-in; more features open][research] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
+| R12 | Batch and vectorize measured hot kernels | [ARM64 SSE promoted; x86 native work open][research] | `src/encoder/`, `src/arch/` |
+| R13 | Learn when extra search pays off (M28) | [Offline rule tested; speed gate missed][research] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
+
+[research]: encoder.md#r01-r13-native-arm64-experiments
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -212,6 +227,199 @@ before closing the remaining cross-platform performance check.
   quality, no severe scene regressions, and exact independent-decoder
   parity. Compare against the exact coefficient-rate shortcut rather than
   optimizing tree recall in isolation.
+
+---
+
+## Lossy VP8 research milestones
+
+See the [first measurements][research] and [reproduction guide](quality.md#encoder-research-tools).
+R01-R05 collect evidence to prioritize R06-R13. The R numbers are separate from the
+M numbers above. Reuse existing experiments and reports rather than starting
+new implementations of M11, M21 or M28.
+
+### Completion and default promotion
+
+Apply this checklist to **existing flags as well as new experiments**.
+The goal is the best ordinary `encoder in.png out.webp` result, not a growing
+list of switches users must discover.
+
+1. Save a baseline of the current default. State the hypothesis, comparator,
+   target improvement and tolerable regressions **before** evaluating. Isolate
+   one change at a time; pin filtering, probability policy and other unrelated
+   settings for ablations. Also compare the actual defaults end to end.
+2. Run the [Commons regression suite](scripts/README.md#routine-tests-commons-photos).
+   Require deterministic valid files and exact decoded pixel parity with
+   `dwebp`. For exact optimizations and diagnostics, also require identical
+   encoded bytes to the baseline, including quality endpoints and affected
+   option combinations. Check native Linux x86-64 and Windows ARM64; mark
+   missing runs explicitly. A cross-build is not a runtime test.
+3. Follow the [benchmark guide](quality.md#lossy-encoder-experiments-at-fixed-byte-budgets).
+   Use warm, interleaved native runs with timeouts; report paired medians and
+   variability separately from instrumentation. Compare bytes at matched
+   SSIMULACRA2, scores at matched bytes and time at matched quality. Cross-check
+   Butteraugli and RGB PSNR. Report overlap, unreachable budgets, per-scene
+   outliers and results by resolution and quality, not just averages. Do not
+   extrapolate or equate numeric quality settings across encoders.
+4. **Promote a proven win to the default in the same milestone** when the
+   gain is repeatable beyond measurement noise on independent scenes and
+   downsides in quality, size, latency and memory are negligible. If only a
+   predictable subset benefits, test an automatic selector including its cost
+   and fallback. Keep material tradeoffs opt-in; reject changes without a
+   useful benefit. Recheck previously deferred options when the baseline changes.
+5. Verify the unflagged CLI against the intended policy, test explicit overrides
+   and rerun the combined default against the saved baseline. Update CLI help,
+   [README.md](README.md), this plan and affected regression expectations
+   for intentional changes. Record commands, revisions, tool versions, split,
+   measurements and the decision in [encoder.md](encoder.md). Link the result
+   from the status table, including negative results and remaining checks.
+
+### R01 - Expand Commons coverage and reserve a fresh holdout
+
+- Extend the existing manifests and preparation script toward 100 independent
+  scenes. Cover feathers/fur, foliage, portraits, architecture, night scenes,
+  gradients, illustrations, maps/text, saturated edges and noisy photos.
+  Preserve attribution, source hashes and reproducible resizing.
+- Keep routine tests small. Group related originals, crops and all 320/896/1920
+  versions in one split. Separate training/tuning, validation and an untouched
+  final test set. Treat previously consulted evaluation scenes as known data.
+- Verify hashes, split disjointness and scene/category counts. Run a baseline
+  sweep and publish coverage and missing points. Freeze settings before final
+  evaluation; reserve new unseen scenes if test results feed further tuning.
+
+### R02 - Profile native encoder and libwebp costs
+
+- Benchmark default, `bpred` and native `cwebp -m 0/2/4/6` with method 4 as
+  the main reference. Separate PNG-to-WebP CLI time, RGB-to-WebP and identical
+  YUV420-to-VP8 inputs with test-only harnesses where supported. Document
+  conversion, threading, compiler, CPU and SIMD settings.
+- Pair uninstrumented timing with `--profile` and native sampling (see
+  [performance.md](performance.md)). Collect cycles, instructions, branch and
+  cache misses, peak memory and time per megapixel where available. Do not
+  sum nested timers or interpret sampled totals as whole-frame times.
+- Verify harness inputs and outputs against the corresponding production
+  path. Report hotspots by quality, image class and platform, plus the
+  maximum end-to-end gain implied by each stage's measured share.
+
+### R03 - Compare VP8 bitstream decisions spatially
+
+- Extend `-dump_mb` or reuse decoder diagnostics to export matched-size
+  pairs from R02. Record segment IDs, effective quantizers, I16/B_PRED and
+  chroma modes, skips, nonzero counts by frequency, filter settings,
+  coefficient probabilities and partition sizes.
+- Produce aligned maps of decisions and decoded RGB error against the source.
+  Start with Elbrus Milky Way (our reported win) and Pastel Chalks (where
+  simple `bpred` challenged RDO). Check multiple resolutions and pin filtering
+  when isolating search effects. Measure RGB-YUV-RGB conversion loss separately.
+- Check macroblock coverage, visible edge cropping, header fields and byte
+  totals against `webpinfo` and file lengths. Report which differences merit
+  controlled experiments; a spatial correlation alone is not a cause.
+
+### R04 - Measure rate prediction errors and decision regret
+
+- Extend sampled `--rdo-trace` output with estimated mode and coefficient
+  costs, distortion, chosen candidate, runner-up and incoming contexts.
+  Replay alternatives from the same probability and arithmetic-coder state
+  using the real writer. Account for pending bits and normalization; do not
+  subtract flushed byte counts for isolated blocks.
+- Validate replay on the selected path against complete partition output.
+  Report rate bias, error distribution, ranking reversals and regret (excess
+  reference cost of the selected candidate over the best replayed candidate).
+  Separate local estimates from effects on later blocks and final file size.
+- Break down by pass, mode, qindex, position and activity. Identify whether
+  rounding, missing neighbor contexts or signaling proxies dominate.
+
+### R05 - Measure the value of adaptive re-analysis
+
+- Compare both passes' modes, coefficients, reconstructed boundaries and
+  probability tables. Count evaluated/pruned candidates, zero blocks and DC
+  refinement attempts versus actual changes. Measure pass costs separately.
+- Compare full RDO with first-pass decisions packed using final adaptive
+  probabilities. Also test fixed probabilities separately so disabling
+  adaptation is not confused with skipping re-analysis.
+- Report changed-block fractions, bytes and perceptual gains per extra
+  millisecond by scene and quality. Use these results to set R09's target.
+
+### R06 - Unify rate precision and coefficient contexts
+
+- Use R04 to test independently: retaining fractional bit costs through
+  accumulation, carrying real above/left nonzero contexts across macroblocks,
+  and context-aware signaling versus proxy. Reconcile subblock ranking with
+  the final dry-run comparison. Rescale lambda to preserve units before R07.
+- Keep candidate state private until commit. Check row boundaries, skips,
+  Y2 presence, partition counts and score overflow at extreme settings.
+  Compare estimated versus replayed ranks again, then measure actual files
+  and runtime. Better estimates alone are not a promotion criterion.
+
+### R07 - Calibrate decision-specific lambda values
+
+- With stable R06 units, compare the existing qindex schedule to integer
+  schedules based on effective quantization steps. Fit I4, I16, UV and
+  trellis decisions separately; compare finished modes on a common scale.
+- Tune on training scenes only. Check rounding, bounds, quality endpoints
+  and segment deltas. Retain the simplest schedule that improves independent
+  rate-distortion curves without substantial local regressions.
+
+### R08 - Try I16 first and terminate losing searches early
+
+- Establish the I16 incumbent first. Try likely 4x4 modes early using cheap
+  neighbor or first-pass hints. Preserve original tie-breaking. Abandon
+  B_PRED only with a lower bound valid for the **final** comparison; a
+  partial sum of rounded estimates is not a bound on dry-run bits.
+- Differentially test against exhaustive search, including ties, edges and
+  adaptive contexts. Count subblocks and rate evaluations avoided and measure
+  net time including ordering overhead. Evaluate heuristic cutoffs separately
+  if exact pruning is insufficient.
+
+### R09 - Reduce first-pass analysis work
+
+- Based on R05, compare one full pass with adaptive packing, a cheap `bpred`
+  statistics pass, reduced candidates and omitted DC refinement. Try sampling
+  only if prediction dependencies and representative coverage are preserved.
+- Hold final search and packing fixed when comparing statistics passes.
+  Measure probability error, second-pass decision changes, total latency,
+  memory and matched-rate quality. Test fallback to full analysis on cases
+  where cheap statistics consistently fail.
+
+### R10 - Evaluate perceptual texture distortion
+
+- Add a small integer luma texture term to pixel SSE, initially comparing
+  weighted transform magnitudes of source and reconstruction. Reuse existing
+  transforms where possible. Keep signaled reconstruction unchanged.
+- Verify zero weight reproduces baseline bytes. Sweep weights on tuning
+  scenes; inspect crops for blur, ringing, noise amplification and damage to
+  smooth gradients. Compare final filtered RGB metrics and extra search time.
+
+### R11 - Improve spatial bit allocation (M11)
+
+- Compare local lambda weighting without signaling against M11 segmentation
+  and no adaptation. Test cheap edge direction, chroma gradients, residual
+  energy and texture features individually before trying more segments.
+- Include segment-map and header costs. Check uniform regions, partial
+  macroblocks and quantizer limits. Confirm signaled quantizers match inverse
+  reconstruction via decoder dumps. Use R03 maps to explain gains and losses
+  at matched bytes, especially on gradients, text and noisy scenes.
+
+### R12 - Batch and vectorize measured hot kernels
+
+- Reprofile after search changes. Use R02 evidence and generated assembly
+  to select kernels, for example forward transforms, quantization, SSE or
+  DC refinement (M21). Compare scalar precomputation and batching independent
+  candidates with NEON or AVX2 where supported. Keep a portable scalar path.
+- Differentially test rounding, clipping, signed extremes, tails and ties.
+  Require byte-identical full encodes. Report kernel and end-to-end timings
+  on native hardware, including dispatch, packing and lost pruning opportunities.
+
+### R13 - Learn when extra search pays off (M28)
+
+- Extend M28 traces with R04 regret and R05 work counts. Predict expected
+  improvement per unit of extra work, not winner recall alone. Start with
+  candidate expansion or DC refinement and features already available at
+  decision time. Train offline; emit only small integer rules or tables.
+- Validate the C decisions against the offline model and fall back to exact
+  search on uncertain blocks. Compare with exhaustive search, fixed-six,
+  reuse and the best current default, including feature costs. Report tail
+  regret, actual time and quality on unseen scenes; retain M28's speed gate
+  for shortlist replacements.
 
 ---
 

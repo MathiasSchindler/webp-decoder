@@ -128,6 +128,9 @@ typedef struct {
 	Vp8CoeffStats stats;
 } Vp8DecodedFrame;
 
+// Diagnostic snapshot of the probability table used by the last frame.
+void vp8_copy_coeff_probs(uint8_t dst[4][8][3][11]);
+
 typedef struct {
 	int16_t y2[16];
 	int16_t y[16][16];

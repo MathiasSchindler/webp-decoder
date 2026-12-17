@@ -57,6 +57,10 @@ typedef struct {
 	uint32_t lookahead_width;
 	uint32_t shortlist_gap_pct;
 	uint32_t trace_modes;
+	unsigned trace_partitions;
+	int trace_skip;
+	int single_pass, fast_first, fractional, contexts, step_lambda;
+	int texture, spatial, early_i16, adaptive_search;
 	EncProfile* profile;
 } EncBpredRdoTuning;
 

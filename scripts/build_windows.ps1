@@ -1,6 +1,9 @@
 param(
     [string]$Clang,
-    [string]$BuildDir = 'build\windows-arm64'
+    [string]$BuildDir = 'build\windows-arm64',
+    [ValidateSet('-Os', '-O3')][string]$EncoderOpt = '-O3',
+    [switch]$ScalarSse,
+    [switch]$Research
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,11 +56,19 @@ try {
         $files = $sources | Where-Object { $_.Group -eq 'shared' -or $_.Group -eq $target } |
             ForEach-Object { $_.Path }
         $output = Join-Path $build "$target.exe"
-        $opt = if ($target -eq 'decoder') { '-O3' } else { '-Os' }
+        $opt = if ($target -eq 'decoder') { '-O3' } else { $EncoderOpt }
         if ($target -eq 'encoder') {
+            if ($ScalarSse) { $files += '-DENC_SCALAR_SSE' }
             $files += @('-DWEBP_HAVE_PARALLEL_TOKENS', 'src\platform\windows\parallel.c')
         }
         Invoke-Tool $clangPath ($common + $files + $imports + @($builtins, $opt, '-o', $output))
+        Write-Output "Built $output"
+    }
+    if ($Research) {
+        $output = Join-Path $build 'enc_conversion.exe'
+        $files = @('tools\enc_conversion.c', 'src\common\fmt.c', 'src\encoder\enc_png.c', 'src\encoder\enc_rgb_to_yuv.c',
+                   'src\encoder\enc_gamma_tables.c', 'src\vp8\vp8_yuv_rgb.c')
+        Invoke-Tool $clangPath ($common + $files + $imports + @($builtins, '-O3', '-o', $output))
         Write-Output "Built $output"
     }
 } finally {

@@ -8,6 +8,145 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## R01-R13 native ARM64 experiments
+
+2026-12-17, Windows ARM64, Snapdragon X1E80100, Clang 23.1.7 with LTO.
+Baseline: `2070d09b2af7c7224fc75cf3de09c99424e38632`, rebuilt `-Os`,
+SHA-256 prefix `59e80ddec800`. Frozen default: `f361af6b5090`, `-O3`.
+Native MSYS2 libwebp 1.6.0, ImageMagick 7.1.2-38 Q16 and libjxl 0.13.0
+metrics are test tools only. See [commands and definitions](quality.md#encoder-research-tools).
+Local run names below are relative to `build/test-artifacts/`; the raw
+reports and images are not checked in. All timing ratios are elapsed time,
+not throughput. Short grids and small sets are screening experiments.
+
+**Default decision:** keep the existing quality policy. Use the exact
+mode bound, I16-first ordering, bounded dry-run scratch and ARM64 NEON
+reconstruction SSE. Windows now builds the encoder with `-O3` by default;
+`-EncoderOpt '-Os'` remains available. The speed build is larger (178,688
+vs 88,064 bytes for the original). No new runtime library is needed.
+
+### R01-R03: inputs, profiles and spatial comparisons
+
+- R01: 39 new Commons originals supplement the six known scenes. Training,
+  validation and final test have 28/6/5 originals. All 135 prepared RGB
+  PNGs passed provenance hash and dimension checks. The download service
+  returned HTTP 429 during collection. Stop at 45 originals for this run,
+  not the proposed 100. Expand the limited validation/test categories and
+  add maps, text, gradients, illustrations and difficult noise before generalizing.
+- R02 (`r02`): 144 samples on the three original tuning scenes at 320 and
+  896, q25/50/75/90, three timed runs. At 896 the median CLI ms/MP was
+  458 for the old default, 124 for `bpred`, and 94/97/140/170 for native
+  `cwebp -m 0/2/4/6`. These are equal numeric grids, not matched quality.
+  Analysis was 84.3% of top-level profiled time (42.7% first pass, 40.9%
+  second), PNG 12.2%, tokens 2.0%. Even free token packing would save
+  only about 2%. Windows process cycles and peak working set were available;
+  Linux native timing, instruction, cache and branch counters remain open.
+- R03 (`r03-chalk`, `r03-sky`): at our q65, search all integer reference
+  qualities. At 896, Chalks used B_PRED in 1,122 of 2,128 macroblocks vs
+  1,735 for method 4, and 51,835 nonzero coefficients vs 43,356. RGB SSE
+  was 76.38M vs 56.18M (35,080 vs 34,922 bytes). Elbrus also used less
+  B_PRED (796 vs 1,555), but RGB SSE was **lower**, 84.13M vs 88.47M
+  (52,286 vs 51,622 bytes). Both error directions repeated at 320.
+  Mode frequency alone does not explain the gap. At both sizes, supplying
+  our pre-compression I420 to `cwebp` reproduced its PNG result byte for
+  byte, as did RGB BMP. Conversion-only PSNR at 896 was 36.22/36.06 dB
+  (Chalks/Elbrus). Median reference CLI times for PNG/BMP/I420 were
+  56/52/43 and 61/55/46 ms respectively; these include I/O and startup.
+
+### R04-R05: what changes decisions
+
+`r13-policy` used q25/50/75/90 at 320, 10,368 training and 2,176 validation
+blocks. The replay check compares total arithmetic progress and outgoing
+range against the real writer, including across partition boundaries. It
+does not claim exact per-block byte attribution. On validation pass two,
+estimated coefficient cost was biased high by 0.80 bits/candidate, with
+0.82 bits mean absolute error. Replaying all candidates while retaining
+the mode charge changed the best cost for 7.9% of sampled blocks (mean
+regret 16.42 in local score units). By number of active coefficient
+neighbors, the fractions were 0/16.1/10.2% for 0/1/2. These local
+comparisons do not measure propagation into later predictions.
+
+In `r-validation`, adaptive re-analysis changed luma modes in 4,709 of
+61,552 macroblocks, UV modes in 6,488, and 414,812 coefficient levels
+out of 24,620,800. Right/bottom luma edges changed on 248/492 sampled
+macroblocks. The final probability table differed from the first-pass
+estimate at 3,546 of 50,688 entries across 48 files. At 896, mean
+instrumented pass times were 74.8 and 74.6 ms. The second pass is not
+redundant even when relatively few levels change.
+
+### R06-R11: decision and search trials
+
+`r05-11` and `r-eval` used the original three scenes per split, 320,
+q20/40/60/80, three runs. `r07-10` used tuning q25/50/75/90, two runs.
+The following validation table uses six **new** scenes, both 320 and
+896, q25/50/75/90, three runs (`r-validation`, 336 files). Each row
+summarizes 12 per-image matched intervals vs the exact speed build.
+Time and rate are matched on SSIMULACRA2; scores are at matched bytes.
+Timing is indicative because some other experiments ran concurrently.
+
+| Policy | Median time ratio | Median bytes | Median SSIMULACRA2 [min, max] | Worst Butteraugli increase | Median RGB PSNR |
+|---|---:|---:|---:|---:|---:|
+| Fractional | 1.051 | -1.54% | +0.393 [-0.110, +0.900] | +0.367 | +0.054 dB |
+| Single pass | 0.711 | -0.53% | +0.123 [-0.231, +0.606] | +0.085 | +0.021 dB |
+| Both | 0.688 | -1.81% | +0.514 [-0.194, +0.832] | +0.181 | +0.081 dB |
+| Learned expansion | 1.004 | +0.26% | -0.058 [-0.451, +0.487] | +0.059 | -0.012 dB |
+| `cwebp -m 4` | 0.511 | -13.59% | +3.115 [+1.368, +6.384] | +0.215 | +0.801 dB |
+
+Screening limits were 0.1 SSIMULACRA2 loss, 0.02 Butteraugli increase
+or 0.03 dB PSNR loss on any validation input. The combined policy is
+worth trying for speed, but **none of the four trials cleared the gate**.
+
+- R06: external contexts alone lost 0.13-0.16 SSIMULACRA2 on the original
+  evaluation set. Fractional plus entropy signaling gained 0.20-1.83 on
+  tuning only. Test that interaction on new data before promotion.
+- R07: use mean signaled DC/AC steps for local I4 and UV decisions, with
+  a common final macroblock scale. Fractional step-based trials at lambda
+  multipliers 7/10/13 had median tuning gains of 0.11/0.20/0.14; all had
+  losses. No new default. Separate I16/trellis calibration remains open.
+- R08: I16 is evaluated first. The full-branch cutoff saved only 152
+  subblocks in 3,520 two-pass evaluation macroblocks and did not reliably
+  beat the exact mode bound. Keep `--rdo-early-i16` opt-in. With default
+  proxy signaling, modes after DC cost at least one lambda and those after
+  HE at least two. Stop on ties in natural order; never use rounded partial
+  token costs as lower bounds on the final dry run.
+- R09: a cheap proxy/shortlist first pass saved about 20% median CLI time
+  on original evaluation but lost up to 0.12 points. Single-pass adaptive
+  packing is distinct from fixed probabilities, which lost 0.90-3.43.
+- R10: Haar texture weights 1/4/8 had mixed or negative effects. Weight
+  four ranged from -0.055 to +0.037 on evaluation at about 6% extra time.
+- R11: activity-weighted lambda without segment signaling ranged from
+  -0.043 to +0.005 on evaluation. M11 signaling and chroma-aware allocation
+  remain comparison arms. Test edge direction and prediction difficulty
+  independently on a broader set before adding more segments.
+
+### R12-R13: exact speedups and learned pruning
+
+`r12.csv`: six known 896 scenes, q65, warmup and five rotating paired
+runs. Median elapsed ratios to the initial default were 0.908 for scalar
+with the exact changes, 0.860 for NEON, 0.883 with the extra I16 branch
+cutoff and 0.791 for `-O3` with NEON. The latter used 0.794 times the
+process cycles; maximum peak working set was 15.62 vs 15.55 MB. These
+are combined variants, not additive speedups. The NEON kernel matched
+scalar clipping and SSE on 100,000 blocks including signed extremes.
+The exact changes matched the previous bytes on 216 comparisons including
+q0/100, segmented, skip/partitioned, trellis, reuse and lookahead settings.
+
+Final holdout (`r-holdout`, frozen default vs baseline and method 4):
+five new originals at 320 and 896, q25/50/75/90, three runs. All 40
+default WebPs matched the old SHA-256 hashes. Median matched-SSIMULACRA2
+time ratio across ten curves was 0.778 vs the old encoder. Method 4
+took 0.536 times the new encoder's time and used 11.21% fewer bytes at
+matched score, or gained 3.02 points at matched size. All 120 samples
+passed decoder parity. This set covers only wildlife, plants and people.
+
+R13: permit an extra lambda after four modes only when qindex >= 12.
+The offline fit minimizes evaluated candidates at <=0.1% aggregate local
+regret on training. It selected three lambda units vs the exact two.
+Validation averaged 3.17 trials, 0.101% relative regret, zero 99th percentile
+and 560 maximum regret. C decisions matched the offline rule. The exact
+rule missed no lower cost. The extra approximation did not translate into
+reliable end-to-end gains (see validation above), so it stays opt-in.
+
 ## December 2026: match RDO reconstruction to the bitstream
 
 The RDO quantizer scaling flags bias coefficient selection. The VP8 frame

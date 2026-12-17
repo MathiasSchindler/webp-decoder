@@ -20,7 +20,7 @@ import tempfile
 import time
 
 from ppm_to_png import read_ppm_p6, write_png_rgb
-from prepare_commons_corpus import ROOT, corpus_paths, sha256_file
+from prepare_commons_corpus import ROOT, SPLITS, corpus_paths, sha256_file
 from smoke_platform import check_ppm, require
 
 
@@ -152,19 +152,31 @@ def curve_difference(a, b):
 
 def report_curves(samples, image, variants, metrics):
     for metric in metrics:
-        base = frontier([r for r in samples if r["variant"] == "ours"], metric)
+        sign = -1 if metric == "butteraugli" else 1
+
+        def curves(name):
+            rows = [r for r in samples if r["variant"] == name]
+            points = frontier(rows, metric)
+            timings = {}
+            for row in rows:
+                key = math.log(row["bytes"]), sign * row[metric]
+                timings.setdefault(key, []).append(row["encode_median_ns"])
+            return points, [(y, math.log(statistics.median(timings[x, y]))) for x, y in points]
+
+        base, base_time = curves("ours")
         for v in variants:
             if v.name == "ours":
                 continue
-            trial = frontier([r for r in samples if r["variant"] == v.name], metric)
+            trial, trial_time = curves(v.name)
             delta, rate_lo, rate_hi = curve_difference(base, trial)
             rate, score_lo, score_hi = curve_difference([(y, x) for x, y in base], [(y, x) for x, y in trial])
-            sign = -1 if metric == "butteraugli" else 1
+            elapsed, _, _ = curve_difference(base_time, trial_time)
             yield {**image, "baseline": "ours", "variant": v.name, "metric": metric,
                    "score_delta": None if delta is None else sign * delta,
                    "rate_lo_bytes": None if rate_lo is None else math.exp(rate_lo),
                    "rate_hi_bytes": None if rate_hi is None else math.exp(rate_hi),
                    "bytes_delta_pct": None if rate is None else 100 * math.expm1(rate),
+                   "matched_score_time_ratio": None if elapsed is None else math.exp(elapsed),
                    "score_lo": None if score_lo is None else min(sign * score_lo, sign * score_hi),
                    "score_hi": None if score_hi is None else max(sign * score_lo, sign * score_hi),
                    "status": "ok" if delta is not None and rate is not None else "partial" if
@@ -308,6 +320,11 @@ def benchmark(args):
         flags = tuple(shlex.split(options))
         require(flags and "--q" not in flags and "--profile" not in flags, "variants must not set --q or --profile")
         variants.append(Variant(name, tools["encoder"], flags))
+    for method in dict.fromkeys(args.reference_methods):
+        if method != 4:
+            name = f"cwebp-m{method}"
+            require(all(v.name != name for v in variants), f"duplicate variant: {name}")
+            variants.append(Variant(name, tools["cwebp"], ("-quiet", "-m", str(method), "-metadata", "none"), True))
     flags = ("-quiet", "-m", "4", "-metadata", "none")
     variants.append(Variant("cwebp", tools["cwebp"], flags, True))
     if args.sharp_reference:
@@ -370,7 +387,9 @@ def main():
     parser.add_argument("--rank", choices=("psnr_rgb_db", "butteraugli", "ssimulacra2"))
     parser.add_argument("--sharp-reference", action="store_true", help="also measure cwebp -sharp_yuv")
     parser.add_argument("--variant", action="append", default=[], metavar="NAME=FLAGS")
-    parser.add_argument("--split", choices=("tuning", "evaluation"), default="tuning")
+    parser.add_argument("--reference-methods", type=int, nargs="+", choices=range(7), default=[4],
+                        help="additional cwebp methods; method 4 is always included")
+    parser.add_argument("--split", choices=SPLITS, default="tuning")
     parser.add_argument("--corpus-dir", type=Path, help="override the selected split's prepared directory")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--edges", type=int, nargs="+", default=[896])

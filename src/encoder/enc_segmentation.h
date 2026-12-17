@@ -11,6 +11,8 @@ extern "C" {
 
 enum { ENC_VP8_SEGMENT_COUNT = 2 };
 
+uint16_t enc_vp8_luma_activity(const EncYuv420Image* yuv, uint32_t x, uint32_t y);
+
 typedef struct {
 	uint8_t* ids;
 	size_t count;

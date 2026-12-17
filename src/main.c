@@ -21,7 +21,7 @@ static void usage(void) {
 	fmt_write_str(OS_STDERR, "  decoder -yuvf <file.webp> <out.i420>\n");
 
 	fmt_write_str(OS_STDERR, "  decoder -probe <file.webp>\n");
-	fmt_write_str(OS_STDERR, "  decoder -dump_mb <file.webp> [mb_index]\n");
+	fmt_write_str(OS_STDERR, "  decoder -dump_mb <file.webp> [mb_index|csv|probs]\n");
 	fmt_write_str(OS_STDERR, "  decoder -ppm <file.webp> <out.ppm>\n");
 	fmt_write_str(OS_STDERR, "  decoder -ppm-stream <file.webp> > <out.ppm>\n");
 #ifdef WEBP_HAVE_WORKER
@@ -202,7 +202,45 @@ static int cmd_probe(const char* path) {
 	return 0;
 }
 
-static int cmd_dump_mb(const char* path, uint32_t mb_index) {
+static int dump_mb_csv(const Vp8DecodedFrame* f) {
+	fmt_write_str(OS_STDOUT, "mb,segment,qindex,filter_base,skip,y,uv,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,"
+	              "nz0,nz1,nz2,nz3,nz4,nz5,nz6,nz7,nz8,nz9,nz10,nz11,nz12,nz13,nz14,nz15,y2_nz,u_nz,v_nz\n");
+	for (uint32_t i = 0; i < f->mb_total; i++) {
+		const unsigned seg = f->segment_id[i];
+		int q = f->q_index;
+		if (f->segmentation_enabled) q = (f->segmentation_abs ? 0 : q) + f->seg_quant_idx[seg];
+		uint32_t fields[42] = {i, seg, (uint32_t)(q < 0 ? 0 : q > 127 ? 127 : q),
+		                       f->lf_level, f->skip_coeff[i], f->ymode[i], f->uv_mode[i]};
+		for (unsigned k = 0; k < 16; k++) {
+			fields[7 + k] = f->ymode[i] == 4 ? f->bmode[i * 16 + k] : 10;
+			for (unsigned b = 0; b < 16; b++)
+				fields[23 + k] += f->coeff_y[(size_t)i * 256 + 16 * b + k] != 0;
+			fields[39] += f->ymode[i] != 4 && f->coeff_y2[i * 16 + k] != 0;
+			for (unsigned b = 0; b < 4; b++) {
+				fields[40] += f->coeff_u[i * 64 + 16 * b + k] != 0;
+				fields[41] += f->coeff_v[i * 64 + 16 * b + k] != 0;
+			}
+		}
+		char row[42 * 11], *p = row;
+		for (unsigned j = 0; j < 42; j++) {
+			char digits[10];
+			unsigned n = 0;
+			do {
+				digits[n++] = (char)('0' + fields[j] % 10);
+				fields[j] /= 10;
+			} while (fields[j]);
+			while (n) *p++ = digits[--n];
+			*p++ = j == 41 ? '\n' : ',';
+		}
+		if (os_write_all(OS_STDOUT, row, (size_t)(p - row)) != 0) {
+			fmt_write_str(OS_STDERR, "error: cannot write macroblock CSV\n");
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int cmd_dump_mb(const char* path, uint32_t mb_index, int csv) {
 	ByteSpan file;
 	if (os_map_file_readonly(path, &file) != 0) {
 		fmt_write_str(OS_STDERR, "error: cannot open/map file\n");
@@ -229,6 +267,21 @@ static int cmd_dump_mb(const char* path, uint32_t mb_index) {
 		return 1;
 	}
 
+	if (csv == 2) {
+		uint8_t probs[4][8][3][11];
+		vp8_copy_coeff_probs(probs);
+		rc = os_write_all(OS_STDOUT, probs, sizeof(probs));
+		if (rc) fmt_write_str(OS_STDERR, "error: cannot write coefficient probabilities\n");
+		vp8_decoded_frame_free(&f);
+		os_unmap_file(file);
+		return rc != 0;
+	}
+	if (csv) {
+		rc = dump_mb_csv(&f);
+		vp8_decoded_frame_free(&f);
+		os_unmap_file(file);
+		return rc;
+	}
 	if (mb_index >= f.mb_total) {
 		fmt_write_str(OS_STDERR, "error: mb_index out of range\n");
 		vp8_decoded_frame_free(&f);
@@ -1373,13 +1426,15 @@ int main(int argc, char** argv) {
 	    argv[1][4] == 'p' && argv[1][5] == '_' && argv[1][6] == 'm' && argv[1][7] == 'b' &&
 	    argv[1][8] == '\0') {
 		uint32_t mb_index = 0;
+		if (argc == 4 && strcmp(argv[3], "csv") == 0) return cmd_dump_mb(argv[2], 0, 1);
+		if (argc == 4 && strcmp(argv[3], "probs") == 0) return cmd_dump_mb(argv[2], 0, 2);
 		if (argc == 4) {
 			mb_index = (uint32_t)strtoul(argv[3], NULL, 10);
 		} else if (argc != 3) {
 			usage();
 			return 2;
 		}
-		return cmd_dump_mb(argv[2], mb_index);
+		return cmd_dump_mb(argv[2], mb_index, 0);
 	}
 	if (argv[1][0] == '-' && argv[1][1] == 'y' && argv[1][2] == 'u' && argv[1][3] == 'v' && argv[1][4] == '\0') {
 		if (argc != 4) {

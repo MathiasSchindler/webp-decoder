@@ -36,8 +36,10 @@ From PowerShell:
 ```
 
 Use `-Clang` to select a different LLVM installation and `-BuildDir` for a
-different output directory. Both Windows binaries use the portable codec
-kernels. `-ppm-stream` works on both platforms, but `-ppm-worker` uses Linux
+different output directory. The Windows encoder uses `-O3` and NEON for
+4x4 reconstruction error. Use `-EncoderOpt '-Os'` for a smaller binary,
+`-ScalarSse` to test the portable error kernel, or `-Research` to also build
+the conversion probe. `-ppm-stream` works on both platforms, but `-ppm-worker` uses Linux
 processes and is not available on Windows. Use Command Prompt or PowerShell
 7.4+ to redirect binary PPM stdout to a file on Windows.
 
@@ -57,6 +59,10 @@ Use `make test-deep` on Linux for synthetic and milestone diagnostics.
 Use `-yuvf input.webp output.i420` for raw, filtered I420 or `-yuv` for
 unfiltered I420. Raw output has no header; it contains Y, U, and V planes in
 that order.
+
+`-dump_mb input.webp csv` exports all macroblocks in raster order.
+`-dump_mb input.webp probs` writes the 1,056 coefficient probability bytes
+in plane, band, context, tree-node order. See the [map comparison](quality.md#encoder-research-tools).
 
 For large images, `-ppm-stream` uses less memory, and `-ppm-worker` uses
 a second process for faster output when another CPU core is available:
@@ -104,6 +110,12 @@ alternatives include `--chroma-sharp` for 4:2:0 pre-emphasis,
 `--rdo-lookahead 2|4` for horizontal block-pair search. None is enabled
 by default. Use `--profile` to report encoder stage timings as CSV on
 stderr without changing the WebP output.
+
+The default search evaluates I16 first and skips 4x4 candidates that cannot
+win on signaling cost alone. These are byte-preserving changes. For a faster
+**non-exact** alternative, try `--rdo-single --rdo-fractional`. It retains
+adaptive token packing, but some scenes lose quality. See the
+[experiment guide](quality.md#encoder-research-tools) for the other trials.
 
 ## Further reading
 

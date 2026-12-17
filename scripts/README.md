@@ -39,6 +39,11 @@ For lossy encoder experiments, use
 [`benchmark_encoder.py`](benchmark_encoder.py) and the separate Commons
 evaluation split. See the [fixed-byte-budget guide](../quality.md#lossy-encoder-experiments-at-fixed-byte-budgets)
 for native perceptual metrics, timing, and how to interpret the reports.
+The [research guide](../quality.md#encoder-research-tools) covers the new
+splits, exact timing, macroblock comparison and shortlist fitting.
+The trainer writes `audit.csv` with rate errors and decision regret grouped
+by split, pass and one of scene, mode, quantizer, position, neighbor activity
+or minimum SATD.
 
 ## Deep investigation: synthetic and milestone gates
 

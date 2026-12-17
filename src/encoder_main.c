@@ -57,6 +57,10 @@ static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "  --rdo-lookahead 2|4  Try two-block horizontal B_PRED lookahead\n");
 	fmt_write_str(OS_STDERR, "  --rdo-shortlist-gap N  Try a SATD gap shortlist (1..200 percent)\n");
 	fmt_write_str(OS_STDERR, "  --rdo-trace         Write sampled exhaustive B_PRED SATD and cost CSV to stderr\n");
+	fmt_write_str(OS_STDERR, "  --rdo-single | --rdo-fast-first   Skip or simplify adaptive first-pass work\n"
+	                         "  --rdo-fractional --rdo-contexts --rdo-step-lambda   Experimental RDO costs\n"
+	                         "  --rdo-texture N     Luma texture weight (0..16, default 0)\n"
+	                         "  --rdo-spatial --rdo-early-i16 --rdo-adaptive   Experimental search policies\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens    Write 2, 4, or 8 token partitions in parallel\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens-auto  Use up to four workers for large 4/8-partition frames\n");
 	fmt_write_str(OS_STDERR, "  --profile            Write stage timings and sampled RDO times as CSV to stderr\n");
@@ -79,6 +83,9 @@ static void print_profile(const EncProfile* p) {
 		"sample_uv", "sample_bpred", "sample_i16", "sample_forward_quant",
 		"sample_dc_refine", "sample_coefficient_rate", "sample_trellis",
 		"sample_macroblocks", "parallel_jobs",
+		"sample_candidates", "sample_pruned", "sample_skipped_modes", "sample_dc_changes", "sample_zero_blocks", "early_blocks",
+		"pass_mbs", "changed_y", "changed_uv", "changed_coeffs", "changed_b",
+		"changed_probs", "sample_changed_boundaries",
 	};
 	const uint64_t values[] = {
 		p->png_ns, p->yuv_ns, p->segmentation_ns, p->analysis_ns, p->assembly_ns, p->output_ns,
@@ -88,11 +95,14 @@ static void print_profile(const EncProfile* p) {
 		p->sample_uv_ns, p->sample_bpred_ns, p->sample_i16_ns, p->sample_forward_ns,
 		p->sample_dc_ns, p->sample_rate_ns, p->sample_trellis_ns,
 		p->sampled_mbs, p->token_workers,
+		p->candidates, p->pruned, p->skipped_modes, p->dc_changes, p->zero_blocks, p->early_blocks,
+		p->pass_mbs, p->changed_y, p->changed_uv, p->changed_coeffs, p->changed_b,
+		p->changed_probs, p->changed_boundaries,
 	};
 	fmt_write_str(OS_STDERR, "metric,unit,value\n");
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		fmt_write_str(OS_STDERR, names[i]);
-		fmt_write_str(OS_STDERR, i + 2u < sizeof(names) / sizeof(names[0]) ? ",ns," : ",count,");
+		fmt_write_str(OS_STDERR, i < 24 ? ",ns," : ",count,");
 		fmt_write_u64(OS_STDERR, values[i]);
 		fmt_write_nl(OS_STDERR);
 	}
@@ -155,6 +165,7 @@ int main(int argc, char** argv) {
 	int trace_modes = 0;
 	int ac_trellis = 0;
 	int reuse_modes = 0;
+	EncBpredRdoTuning tuning = {0};
 
 	int argi = 1;
 	while (argi < argc) {
@@ -407,7 +418,22 @@ int main(int argc, char** argv) {
 			argi++;
 			continue;
 		}
-		break;
+		if (strcmp(argv[argi], "--rdo-single") == 0) tuning.single_pass = 1;
+		else if (strcmp(argv[argi], "--rdo-fast-first") == 0) tuning.fast_first = 1;
+		else if (strcmp(argv[argi], "--rdo-fractional") == 0) tuning.fractional = 1;
+		else if (strcmp(argv[argi], "--rdo-contexts") == 0) tuning.contexts = 1;
+		else if (strcmp(argv[argi], "--rdo-step-lambda") == 0) tuning.step_lambda = 1;
+		else if (strcmp(argv[argi], "--rdo-spatial") == 0) tuning.spatial = 1;
+		else if (strcmp(argv[argi], "--rdo-early-i16") == 0) tuning.early_i16 = 1;
+		else if (strcmp(argv[argi], "--rdo-adaptive") == 0) tuning.adaptive_search = 1;
+		else if (strcmp(argv[argi], "--rdo-texture") == 0) {
+			if (++argi >= argc || parse_int(argv[argi], &tuning.texture) != 0 ||
+			    tuning.texture < 0 || tuning.texture > 16) {
+				fmt_write_str(OS_STDERR, "error: --rdo-texture requires 0..16\n");
+				return 2;
+			}
+		} else break;
+		argi++;
 	}
 
 	if (argc - argi != 2) {
@@ -416,6 +442,19 @@ int main(int argc, char** argv) {
 	}
 	if (token_schedule != ENC_TOKEN_SERIAL && token_partitions == 1) {
 		fmt_write_str(OS_STDERR, "error: parallel token options require --partitions 2, 4, or 8\n");
+		return 2;
+	}
+	if ((tuning.single_pass || tuning.fast_first || tuning.fractional || tuning.contexts ||
+	     tuning.step_lambda || tuning.spatial || tuning.early_i16 || tuning.texture || tuning.adaptive_search) &&
+	    (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode != 2 || lookahead ||
+	     (trace_modes && (tuning.fast_first || tuning.adaptive_search || tuning.early_i16 || tuning.texture)) ||
+	     ac_trellis || reuse_modes || shortlist_gap || bpred_rdo_satd_prune_k)) {
+		fmt_write_str(OS_STDERR, "error: RDO trials require dry-run bpred-rdo without other search options\n");
+		return 2;
+	}
+	if ((tuning.single_pass && tuning.fast_first) ||
+	    ((tuning.single_pass || tuning.fast_first) && token_probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT)) {
+		fmt_write_str(OS_STDERR, "error: choose one pass policy with adaptive token probabilities\n");
 		return 2;
 	}
 	if (enable_segmentation && mode != ENC_MODE_BPRED_RDO) {
@@ -442,6 +481,11 @@ int main(int argc, char** argv) {
 	if ((lookahead || trace_modes) && (shortlist_gap || bpred_rdo_satd_prune_k || reuse_modes ||
 	                                  ac_trellis || (lookahead && trace_modes))) {
 		fmt_write_str(OS_STDERR, "error: lookahead and tracing require exhaustive B_PRED search without trellis\n");
+		return 2;
+	}
+	if ((tuning.fractional || tuning.step_lambda || tuning.spatial || tuning.texture) &&
+	    (uint64_t)bpred_rdo_lambda_mul > 16u * (uint64_t)bpred_rdo_lambda_div) {
+		fmt_write_str(OS_STDERR, "error: experimental RDO costs require a lambda multiplier ratio <= 16\n");
 		return 2;
 	}
 	if ((trace_modes && enable_profile) || (shortlist_gap && bpred_rdo_satd_prune_k)) {
@@ -530,7 +574,6 @@ int main(int argc, char** argv) {
 		                                         &coeffs_count,
 		                                         &qindex);
 	} else if (mode == ENC_MODE_BPRED_RDO) {
-		EncBpredRdoTuning tuning;
 		tuning.lambda_mul = (uint32_t)bpred_rdo_lambda_mul;
 		tuning.lambda_div = (uint32_t)bpred_rdo_lambda_div;
 		tuning.rate_mode = (uint32_t)bpred_rdo_rate_mode;
@@ -547,10 +590,17 @@ int main(int argc, char** argv) {
 		tuning.lookahead_width = (uint32_t)lookahead;
 		tuning.shortlist_gap_pct = (uint32_t)shortlist_gap;
 		tuning.trace_modes = (uint32_t)trace_modes;
+		tuning.trace_partitions = (unsigned)token_partitions;
+		tuning.trace_skip = enable_mb_skip;
 		tuning.profile = profile;
 		if (trace_modes) {
 			static const char header[] = "pass,mb,block,qindex,satd0,satd1,satd2,satd3,satd4,satd5,satd6,satd7,satd8,satd9,"
-			    "cost0,cost1,cost2,cost3,cost4,cost5,cost6,cost7,cost8,cost9\n";
+			    "cost0,cost1,cost2,cost3,cost4,cost5,cost6,cost7,cost8,cost9,"
+			    "sse0,sse1,sse2,sse3,sse4,sse5,sse6,sse7,sse8,sse9,"
+			    "est0,est1,est2,est3,est4,est5,est6,est7,est8,est9,"
+			    "replay0,replay1,replay2,replay3,replay4,replay5,replay6,replay7,replay8,replay9,"
+			    "signal0,signal1,signal2,signal3,signal4,signal5,signal6,signal7,signal8,signal9,"
+			    "left,above,lambda,winner,adaptive_trials\n";
 			if (os_write_all(OS_STDERR, header, sizeof(header) - 1) != 0) {
 				enc_yuv420_free(&yuv);
 				enc_png_free(&img);
@@ -609,12 +659,13 @@ int main(int argc, char** argv) {
 		lf = &filter;
 	}
 	const int bpred = mode == ENC_MODE_BPRED || mode == ENC_MODE_BPRED_RDO;
+	timings.verify_replay = trace_modes;
 	rc = enc_vp8_build_keyframe_intra_coeffs_ex_probs(img.width, img.height, qindex,
 	                                                 0, 0, 0, 0, 0, bpred && enable_mb_skip,
 	                                                 y_modes, uv_modes, b_modes, lf,
 	                                                 bpred ? token_probs_mode : ENC_VP8_TOKEN_PROBS_DEFAULT,
 	                                                 segmentation, (unsigned)token_partitions, token_schedule,
-	                                                 coeffs, coeffs_count, profile, &vp8, &vp8_size);
+	                                                 coeffs, coeffs_count, trace_modes ? &timings : profile, &vp8, &vp8_size);
 	free(segments.ids);
 	ENC_PROFILE_ADD(profile, assembly_ns, start);
 

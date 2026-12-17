@@ -114,6 +114,14 @@ enc_m04_miniframe: $(ENC_M04_MINIFRAME_BIN)
 
 enc_m05_yuvdump: $(ENC_M05_YUVDUMP_BIN)
 
+.PHONY: enc_conversion
+enc_conversion: $(BUILD_DIR)/enc_conversion
+
+$(BUILD_DIR)/enc_conversion: tools/enc_conversion.c src/encoder/enc_png.c src/encoder/enc_rgb_to_yuv.c \
+	src/encoder/enc_gamma_tables.c src/vp8/vp8_yuv_rgb.c src/arch/x86_64/vp8_yuv_rgb_x86.c $(POSIX_OS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_COMMON) -o $@ $^
+
 enc_m06_intradump: $(ENC_M06_INTRADUMP_BIN)
 
 enc_m07_quantdump: $(ENC_M07_QUANTDUMP_BIN)

@@ -5,7 +5,7 @@
 #include <errno.h>
 #include <stdlib.h>
 
-static uint16_t luma_activity(const EncYuv420Image* yuv, uint32_t x, uint32_t y) {
+uint16_t enc_vp8_luma_activity(const EncYuv420Image* yuv, uint32_t x, uint32_t y) {
 	const uint32_t w = yuv->width - x < 16u ? yuv->width - x : 16u;
 	const uint32_t h = yuv->height - y < 16u ? yuv->height - y : 16u;
 	uint32_t energy = 0;
@@ -74,7 +74,7 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 	uint64_t total = 0;
 	for (uint32_t r = 0; r < rows; r++) {
 		for (uint32_t c = 0; c < cols; c++) {
-			uint16_t v = luma_activity(yuv, c * 16u, r * 16u);
+			uint16_t v = enc_vp8_luma_activity(yuv, c * 16u, r * 16u);
 			if (detail) {
 				// Do not give coarse quantizers to sharp chroma edges with little luma contrast.
 				v = (uint16_t)(v * 256u / (256u + chroma_detail(yuv, c * 8u, r * 8u)));

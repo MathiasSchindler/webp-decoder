@@ -978,6 +978,10 @@ static int decode_all_coeffs_keyframe(ByteSpan vp8_payload, const Vp8KeyFrameHea
 // Global coeff prob table for the current key frame.
 uint8_t g_coeff_probs[4][8][3][num_dct_tokens - 1];
 
+void vp8_copy_coeff_probs(uint8_t dst[4][8][3][11]) {
+	memcpy(dst, g_coeff_probs, sizeof(g_coeff_probs));
+}
+
 static void init_coeff_probs_defaults(void) {
 	for (int i = 0; i < 4; i++)
 		for (int j = 0; j < 8; j++)

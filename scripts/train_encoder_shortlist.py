@@ -2,6 +2,7 @@
 """Fit the integer SATD-gap shortlist on tuning scenes; report evaluation separately."""
 
 import argparse
+from collections import defaultdict
 import csv
 import io
 import json
@@ -42,11 +43,61 @@ def summarize(traces, gap):
             "mean_candidates": trials / total}
 
 
+def audit_rates(rows):
+    errors, regrets = [], []
+    for row in rows:
+        replay = []
+        for i in range(10):
+            errors.append((row[f"est{i}"] - row[f"replay{i}"]) / 256)
+            replay.append(row[f"sse{i}"] * 2048 + row["lambda"] * (row[f"replay{i}"] + row[f"signal{i}"]))
+        winner = row["winner"]
+        require(row[f"cost{winner}"] == min(row[f"cost{i}"] for i in range(10)), "unexpected trace winner")
+        regrets.append((replay[winner] - min(replay)) / 2048)
+    absolute = sorted(map(abs, errors))
+    return {"blocks": len(rows), "bias_bits": sum(errors) / len(errors),
+            "mae_bits": sum(map(abs, errors)) / len(errors),
+            "p95_abs_bits": absolute[95 * len(absolute) // 100],
+            "ranking_loss_fraction": sum(r > 0 for r in regrets) / len(rows),
+            "mean_regret": sum(regrets) / len(rows), "max_regret": max(regrets)}
+
+
+def audit_groups(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        # Best prediction residual is a coding difficulty proxy, not source variance.
+        residual = min(row[f"satd{i}"] for i in range(10))
+        keys = {"scene": row["scene"], "mode": row["winner"], "qindex": row["qindex"],
+                "position": row["block"], "nonzero_neighbors": row["left"] + row["above"],
+                "min_satd": "low" if residual < 64 else "medium" if residual < 256 else "high"}
+        for field, value in keys.items():
+            groups[row["split"], row["pass"], field, value].append(row)
+    for (split, stage, field, value), samples in groups.items():
+        yield {"split": split, "pass": stage, "field": field, "value": value, **audit_rates(samples)}
+
+
+def expansion(rows, threshold):
+    losses = []
+    trials = cost = 0
+    for row in rows:
+        costs = [row[f"cost{i}"] for i in range(10)]
+        scale = row["lambda"]
+        units = threshold if row["qindex"] >= 12 else 2
+        count = 1 if costs[0] <= scale else 4 if min(costs[:4]) <= units * scale else 10
+        if threshold == 3:
+            require(row["adaptive_trials"] == count, "C expansion decision disagrees with offline rule")
+        trials += count
+        cost += min(costs)
+        losses.append(min(costs[:count]) - min(costs))
+    return {"mean_candidates": trials / len(rows), "relative_regret": sum(losses) / max(cost, 1),
+            "p99_regret": sorted(losses)[99 * len(rows) // 100], "max_regret": max(losses)}
+
+
 def collect(encoder, split, corpus_dir, edges, qualities, timeout, work):
     records, raw = {}, []
     out = work / "last.webp"
-    expected = ["pass", "mb", "block", "qindex", *(f"satd{i}" for i in range(10)),
-                *(f"cost{i}" for i in range(10))]
+    expected = ["pass", "mb", "block", "qindex",
+                *(f"{name}{i}" for name in ("satd", "cost", "sse", "est", "replay", "signal") for i in range(10)),
+                "left", "above", "lambda", "winner", "adaptive_trials"]
     for photo, image in inputs(split, corpus_dir, edges):
         takes = records.setdefault(image["scene"], [])
         for q in qualities:
@@ -70,6 +121,8 @@ def main():
     parser.add_argument("--encoder", default=default)
     parser.add_argument("--tuning-dir", type=Path)
     parser.add_argument("--evaluation-dir", type=Path)
+    parser.add_argument("--training-split", choices=("tuning", "training"), default="tuning")
+    parser.add_argument("--validation-split", choices=("evaluation", "validation"), default="evaluation")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--edges", type=int, nargs="+", default=[896])
     parser.add_argument("--q", type=int, nargs="+", default=[35, 55, 75])
@@ -83,17 +136,28 @@ def main():
         require(len(set(args.edges)) == len(args.edges), "edge values must be distinct")
         encoder = executable(args.encoder)
         with tempfile.TemporaryDirectory(prefix="webp-shortlist-") as work:
-            tuning, raw_tuning = collect(encoder, "tuning", args.tuning_dir, args.edges, args.q,
+            tuning, raw_tuning = collect(encoder, args.training_split, args.tuning_dir, args.edges, args.q,
                                          args.timeout, Path(work))
             fit = [row for scene in tuning.values() for row in scene]
             models = [(gap, summarize(fit, gap)) for gap in (5, 10, 15, 20, 30, 40, 60, 80, 120, 160, 200)]
             fixed = summarize(fit, None)
             qualifying = [(gap, row) for gap, row in models if row["recall"] >= fixed["recall"]]
             gap = min(qualifying, key=lambda item: (item[1]["mean_candidates"], item[0]))[0] if qualifying else None
-            evaluation, raw_evaluation = collect(encoder, "evaluation", args.evaluation_dir, args.edges, args.q,
+            rules = {n: expansion(raw_tuning, n) for n in range(2, 9)}
+            require(rules[2]["max_regret"] == 0, "exact mode bound discarded a better candidate")
+            threshold = min((n for n in rules if rules[n]["relative_regret"] <= .001),
+                            key=lambda n: rules[n]["mean_candidates"])
+            evaluation, raw_evaluation = collect(encoder, args.validation_split, args.evaluation_dir, args.edges, args.q,
                                                   args.timeout, Path(work))
         require(not set(tuning) & set(evaluation), "tuning and evaluation scenes overlap")
+        require(expansion(raw_evaluation, 2)["max_regret"] == 0, "validation failed exact mode bound")
+        expansion(raw_evaluation, 3)
         summary = {
+            "expansion_threshold": threshold, "expansion_training": rules,
+            "expansion_validation": expansion(raw_evaluation, threshold),
+            "audit": {f"{split}-pass{n}": audit_rates([row for row in rows if row["pass"] == n])
+                      for split, rows in ((args.training_split, raw_tuning), (args.validation_split, raw_evaluation))
+                      for n in (1, 2)},
             "encoder_sha256": sha256_file(Path(encoder)), "gap_pct": gap, "tuning_fixed6": fixed,
             "tuning_models": dict(models), "qualification": "tuning recall at least fixed-six recall",
             "evaluation": {scene: {"fitted": summarize(trace, gap) if gap is not None else None,
@@ -101,6 +165,7 @@ def main():
         }
         args.out_dir.mkdir(parents=True)
         write_csv(args.out_dir / "trace.csv", raw_tuning + raw_evaluation)
+        write_csv(args.out_dir / "audit.csv", list(audit_groups(raw_tuning + raw_evaluation)))
         (args.out_dir / "fit.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         print(f"Fitted gap: {gap if gap is not None else 'none met tuning recall'}; "
               f"{len(raw_tuning)} tuning and {len(raw_evaluation)} evaluation blocks")
