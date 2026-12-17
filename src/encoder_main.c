@@ -179,7 +179,7 @@ static int has_photo_color(const EncYuv420Image* im) {
 
 typedef enum { PHOTO_DUMP, PHOTO_DARK, PHOTO_DISTILLED, PHOTO_DIRECTIONAL, PHOTO_PAIR } PhotoDecision;
 typedef enum {
-	DIR_OFF, DIR_ORIGINAL, DIR_BALANCED, DIR_EDGES, DIR_PEAK, DIR_PAIR, DIR_RGB, DIR_BOUNDARY
+	DIR_OFF, DIR_ORIGINAL, DIR_BALANCED, DIR_EDGES, DIR_PEAK, DIR_PAIR, DIR_TIGHT, DIR_RETAIN, DIR_RGB, DIR_BOUNDARY
 } DirectionalTrial;
 
 static int photo_detail(const EncYuv420Image* im, PhotoDecision decision) {
@@ -626,6 +626,8 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "directional-edges")) directional = DIR_EDGES;
 		else if (!strcmp(trial, "directional-peak")) directional = DIR_PEAK;
 		else if (!strcmp(trial, "directional-pair")) directional = DIR_PAIR;
+		else if (!strcmp(trial, "directional-tight")) directional = DIR_TIGHT;
+		else if (!strcmp(trial, "directional-retain")) directional = DIR_RETAIN;
 		else if (!strcmp(trial, "directional-rgb")) directional = DIR_RGB;
 		else if (!strcmp(trial, "directional-boundary")) directional = DIR_BOUNDARY;
 		else if (!strcmp(trial, "smooth-map")) smooth = 1;
@@ -746,8 +748,10 @@ int main(int argc, char** argv) {
 		if (photo && directional != DIR_ORIGINAL) {
 			dark_edges = directional != DIR_BALANCED;
 			tuning.luma_peak = directional == DIR_PEAK;
-			if (directional == DIR_PAIR || directional == DIR_BOUNDARY) {
+			if (directional == DIR_PAIR || directional == DIR_TIGHT || directional == DIR_RETAIN || directional == DIR_BOUNDARY) {
 				tuning.edge_pair = 1;
+				tuning.tight_pair = directional == DIR_TIGHT;
+				tuning.retain_ac = directional == DIR_RETAIN;
 				tuning.close_lookahead = 1;
 				lookahead = 2;
 			}

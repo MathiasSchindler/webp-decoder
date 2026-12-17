@@ -151,10 +151,10 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R31 | Content-adaptive chroma correction | [B - Local correction gate improved PSNR][trials] | `src/encoder/enc_chroma.c` |
 | R32 | Quantization-aware chroma correction | [B - Segment reconstruction improves PSNR; BA mixed][trials] | `src/encoder/enc_recon.c` |
 | R33 | Local bit allocation | [B - Weak S2 gain; BA regressed][trials] | `src/encoder/enc_recon.c` |
-| R34 | Photographic policy selection | [C - Pair improves curves; street-lamp and q6 spikes remain][trials] | `src/encoder_main.c`, `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
+| R34 | Photographic policy selection | [C - ARM64 overhead recovered; selective pair still has matched-size losses][trials] | `src/encoder_main.c`, `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
 | R35 | Segmentation boundaries | [C - Isolated-ID smoothing neutral][trials] | `src/encoder/enc_segmentation.c` |
 | R36 | Decision-specific RD costs | [C - UV discount screened; full fit open][trials] | `src/encoder/enc_recon.c` |
-| R37 | Selective coefficient rounding | [C - Tail removal negligible][trials] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R37 | Selective coefficient rounding | [C - Junction AC retention fixes Freesia; filtered outlier remains](encoder.md#r37-selective-low-frequency-retention) | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R38 | Neighbor prediction lookahead | [D - Close pairs expensive][trials] | `src/encoder/enc_recon.c` |
 | R39 | Offline perceptual fitting | [D - Two-policy rule verified; small validation gain][trials] | `scripts/fit_photo_policy.py` |
 | R40 | Maximum-effort photo search | [D - Seven-policy offline search tested][trials] | `scripts/encode_budget.py` |
@@ -682,10 +682,13 @@ spatial bit maps and rate drift; verify neutral-scale byte parity.
 
 ### R34 - Improve photographic policy selection
 
-Pair lookahead and internal-edge RGB scoring tested on 19 new terrestrial
-originals (ten switched). Check matched-size crops for 120022105 at 1920
-q6 and Lisbon street lamps q25. Compare actual frame filtering against
-the local proxy. Recover the measured 3% unflagged overhead before release.
+Actual byte brackets resolve Lisbon and 120022105 q6 but not 68178433
+at 896 q40. No global qindex shift justified. Quarter-lambda lookahead
+is faster but still opt-in. ARM64 zero-bin shortcut promoted after exact
+replay. [Freesia diagnosis](encoder.md#r34-freesia-hotspot-diagnosis)
+isolates a propagated low-frequency AC threshold crossing at q40.
+Filter sweeps alone did not clear all four close-size losses. Follow
+up under R37; keep directional search experimental.
 
 Compare R14 residual and direction features against brightness/size and
 both forced branches. Measure regret on stars, noise, hair, feathers and
@@ -704,6 +707,11 @@ signaling and EOB. Verify prediction error and actual decision regret on
 held-out scenes before combining changes; bound arithmetic and table size.
 
 ### R37 - Improve coefficient rounding decisions
+
+`directional-retain` tests the first horizontal or vertical unit AC at
+mixed-edge junctions. Freesia q40 MB 315 fixed; severe losses vs default
+fell from six to five across 372 settings. Next isolate the level-24
+filtered peak on 67308662 q20 and validate on new scenes before promotion.
 
 Probe near-threshold coefficients, especially the last nonzero, using token
 and EOB costs. Compare with ordinary rounding and full R18 trellis. Check

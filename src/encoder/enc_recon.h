@@ -65,7 +65,7 @@ typedef struct {
 	int spectral_quant, bound_i16;
 	int uv_discount, close_lookahead, tail_edit;
 	int luma_peak;
-	int edge_pair;
+	int edge_pair, tight_pair, retain_ac;
 	const uint8_t* score_rgb;
 	unsigned rgb_channels;
 	unsigned score_filter_level;

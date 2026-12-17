@@ -102,6 +102,19 @@ static inline void rdo_quantize4x4_inplace(int16_t coeffs[16], int dc_step, int 
 			coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, threshold);
 		}
 	} else if (quant_mode == 1) {
+#if defined(__ARM_NEON) && !defined(ENC_SCALAR_SSE)
+		// Skip the scalar loop only when every AC is strictly inside the zero bin.
+		uint16x8_t lo = vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(coeffs)));
+		const uint16x8_t hi = vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(coeffs + 8)));
+		lo = vsetq_lane_u16(0, lo, 0);
+		const unsigned peak = vmaxvq_u16(vmaxq_u16(lo, hi));
+		if (ac_deadzone_pct <= 99 && peak * 100u < (int64_t)ac_step * ac_deadzone_pct) {
+			const int16_t dc = coeffs[0];
+			vst1q_s16(coeffs, vsetq_lane_s16(dc, vdupq_n_s16(0), 0));
+			vst1q_s16(coeffs + 8, vdupq_n_s16(0));
+			return;
+		}
+#endif
 		for (int i = 1; i < 16; ++i) coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, ac_deadzone_pct);
 	} else {
 		for (int i = 1; i < 16; ++i) coeffs[i] = rdo_quant_one(coeffs[i], ac_step);
@@ -998,6 +1011,42 @@ static void retry_peak(EncBpredCandidate* best, const EncBpredSearch* search, co
 	memcpy(best->res, after, sizeof(after));
 	best->distortion = distortion;
 	best->has = 1;
+}
+
+// A mixed-edge predictor can lose its last AC when a neighbour shifts by
+// one level. Retry only the largest integer magnitude inside the zero bin.
+static void retain_low_ac(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
+                          unsigned left, unsigned above) {
+	if (best->mode != B_RD_PRED && best->mode != B_VR_PRED &&
+	    best->mode != B_HD_PRED && best->mode != B_TM_PRED) return;
+	if (!best->coeff[0] || enc_vp8_last_ac(best->coeff)) return;
+	int16_t original[16];
+	enc_vp8_ftransform4x4(src, 4, best->pred, 4, original);
+	const int threshold = ((int)search->deadzone * search->quant_ac - 1) / 100;
+	if (threshold <= 0 || (magnitude_i16(original[1]) != threshold &&
+	                       magnitude_i16(original[4]) != threshold)) return;
+	const uint32_t old_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left, above, best->coeff, NULL, search->probs);
+	const uint32_t old_rate = rate_penalty(search->lambda, old_bits, search->fractional);
+	uint32_t lowest = old_rate + sse4x4_boundary_shifted(src, best->pred, best->res, 0);
+	EncBpredCandidate winner = *best;
+	for (int i = 1; i <= 4; i += 3) {
+		if (magnitude_i16(original[i]) != threshold) continue;
+		EncBpredCandidate trial = *best;
+		trial.coeff[i] = original[i] < 0 ? -1 : 1;
+		refine_dc_quant4x4(trial.coeff, search->dc_step, search->ac_step, src, trial.pred, trial.res);
+		const uint32_t bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+		    3, 0, left, above, trial.coeff, &trial.has, search->probs);
+		const uint32_t rate = rate_penalty(search->lambda, bits, search->fractional);
+		const uint32_t score = rate + sse4x4_boundary_shifted(src, trial.pred, trial.res, 0);
+		if (score >= lowest) continue;
+		trial.distortion = sse4x4_src_vs_recon(src, trial.pred, trial.res);
+		if (trial.distortion >= best->distortion) continue;
+		trial.cost = best->cost - best->distortion - old_rate + rate + trial.distortion;
+		lowest = score;
+		winner = trial;
+	}
+	*best = winner;
 }
 
 static int edit_ac(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
@@ -2995,7 +3044,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							if (candidates[i].cost < candidates[winner].cost) winner = i;
 						}
 					} else if (count > 1 && (!tuning->close_lookahead ||
-					    candidates[1].cost - candidates[0].cost <= lambda_i4)) {
+					    candidates[1].cost - candidates[0].cost <=
+					        (tuning->tight_pair ? lambda_i4 / 4 : lambda_i4))) {
 						uint8_t next[16], above[9];
 						fill4x4_clamped(next, yuv->y, yuv->y_stride, w, h, sx + 4, sy);
 						bpred_above(&recon, sx + 4, sy, x0, y0, sb_c + 1, above);
@@ -3017,6 +3067,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						}
 					}
 					EncBpredCandidate* best = &candidates[winner];
+					if (lookahead && !blk && mbx && mby && tuning->retain_ac)
+						retain_low_ac(best, &search, src4, left_has_ctx, above_has_ctx);
 
 					if (tuning && ((tuning->ac_trellis & ENC_TRELLIS_BPRED) || tuning->tail_edit)) {
 						const uint64_t trellis_start = enc_profile_start(sample != NULL);

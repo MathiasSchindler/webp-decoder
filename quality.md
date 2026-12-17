@@ -227,6 +227,24 @@ Commons originals were measured locally, not added to routine downloads.
 SHA-256 prefixes refer to the original JPEGs. Only switched inputs enter
 the quality medians.
 
+For the R34 follow-up add `directional-tight`. Select pair BA losses
+above .05 at equal q on switched images. For each trial start at that q
+and step by one toward the default byte count until an exact hit or
+the first crossing. Compare the nearest actual file and the largest
+probed file not exceeding the cap separately. This is a local bracket,
+not an exhaustive search; q1 may fall back to default search. Decode
+with dwebp, verify streaming RGB parity, score BA and S2 against the
+prepared PNG, and use raw distance maps for original losses above .35.
+For exact timing use `benchmark_encoder_exact.py` with `--split lowkey
+confirm --edges 896 --q 25 75 --runs 4 --timeout 35` and pre-trial,
+previous and new binaries in the same rotation.
+
+For R37 add `--photo-trial directional-retain` to the pair comparison
+on that grid and the same 21 brackets. Compare against both pair and
+unflagged encodes. With the lowkey corpus prepared, `smoke_platform.py`
+with `--dwebp` also checks the q40 Freesia MB 315 first vertical AC
+(zero for pair, +1 for retain) and decoded pixel parity for both.
+
 | File | SHA-256 prefix | Switched |
 | --- | --- | --- |
 | `Alamsyah_Rauf.jpg` | `4713fecc449550ba` | yes |

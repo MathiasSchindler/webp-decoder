@@ -231,6 +231,8 @@ the finer segment. `directional-pair` compares the two best left predictors
 when their costs differ by at most one lambda. It predicts the right
 4x4 again for each reconstructed left edge, including its mode and token
 context. The right block is searched normally after committing the left.
+`directional-tight` uses the same two candidates but only searches the
+neighbour when the cost gap is at most floor(lambda / 4).
 `directional-rgb` rescores the best I16 vs B_PRED using reconstructed UV
 and RGB error against the input, retaining the dry-run rate. The score
 uses RGB SSE / 4 to approximate the scale of studio-range luma SSE.
@@ -276,6 +278,132 @@ set ratios stayed within .2% of baseline. Recover this overhead before
 release. Replayed 2,360 hashes including archived controls; Commons smoke,
 dwebp parity and benchmark tests passed. Wasm and Linux x86-64 linked
 but were not run. See [reproduction](quality.md#r27-r40-reproduction).
+
+#### R34 follow-up: actual files and selective prediction
+
+The default ARM64 NEON path now checks all 15 AC magnitudes together
+before scalar deadzone quantization. Equality still takes the scalar path;
+DC, reconstruction steps and predictor state are unchanged. All 2,360
+archived output hashes matched. Chroma reconstruction is needed for
+subsequent prediction even when RGB scoring is off.
+
+Windows ARM64 -O3 `d4aa1f9d6503`, q25/75 at 896. Six rotated warm
+repetitions of unflagged builds on eight prior / ten terrestrial switched
+photos: previous wall vs pre-trial 1.035/1.038, new .964/.980, new cycles
+.970/.971, peak working set 1.000/1.000. An earlier mixed-policy run
+gave 1.092/.987 for new wall vs pre-trial, so timings are noisy. Separate
+lowkey + confirm exact test (128 pairs) gave .986 wall and .981 cycles.
+
+Five warm repeats: tight vs pair wall .944/.947. Tight improved integrated
+matched-size S2 and BA on all 24 image sizes (median S2 +2.455/+3.682,
+BA -.741/-.704). Equal-q BA losses above +.35 remained 4/292 and 2/80;
+1920 q6 worsened to +2.591. Keep selective prediction opt-in.
+
+For the 21 pair losses above +.05, bracket the default byte count using
+actual files, not interpolated curves. BA deltas vs the original default:
+
+| Scene / edge / q | Cap | Pair q / bytes | BA delta | Under-cap q / BA delta |
+| --- | ---: | ---: | ---: | ---: |
+| Lisbon / 896 / 25 | 3668 | 37 / 3646 | -.920 | 37 / -.920 |
+| 120022105 / 1920 / 6 | 24200 | 5 / 24290 | -.014 | 4 / -.378 |
+| Flower1167 / 896 / 6 | 7734 | 7 / 7820 | -.080 | 6 / +.643 |
+| 68178433 / 896 / 40 | 11150 | 40 / 11072 | +.709 | 40 / +.709 |
+
+Only 13/21 nearest pair files were within 1%. Six nearest and eight
+under-cap files lost more than .35 BA; tight had five and five on this
+pair-selected subset. At 68178433 the peak at (449,112) worsened despite
+the containing block improving by .101 on average. At q25 pair size
+ratios ranged from .888 to 1.102 across terrestrial photos. Nearest pair
+qindex shifts across the 21 ranged from -10 to +4 (six negative, seven
+zero, eight positive). No uniform photographic offset or default change
+to the quality table is supported.
+
+#### R34: Freesia hotspot diagnosis
+
+On Commons 68178433 (Freesia, 647x896, q40), the pair peak at
+(449,112) is downstream of a horizontal lookahead decision. At (440,104)
+(MB 273, block 10), B_HD beats B_DC alone (173 vs 213), but loses
+including the right neighbour (365 vs 299; lambda 462). The right block
+reconstructs identically. The left block differs by at most two luma
+levels, which propagate through prediction into MB 315 block 0.
+Both paths choose B_RD and DC -1. The first vertical AC (array index 4)
+is 32 with pair search and 34 without that one decision. The zero-bin
+threshold is 70% of 46 = 32.2, so the transmitted AC changes from 0 to +1.
+
+| q40 encode | Bytes | Butteraugli | S2 |
+| --- | ---: | ---: | ---: |
+| Default | 11150 | 5.009 | 64.734 |
+| Directional edges | 11096 | 4.886 | 68.535 |
+| Directional pair | 11072 | 5.717 | 68.457 |
+| Pair except MB 273 block 10 | 11080 | 4.879 | 68.451 |
+| Pair retaining only that extra AC in MB 315 | 11078 | 4.891 | 68.463 |
+
+Last two rows are diagnostic interventions, not CLI options. Set beam
+width to one only for the indicated left block, or independently set
+the selected coefficient to +1 before committing the block, rerun DC
+refinement and update distortion. Continue normal raster encoding and
+auto filtering. All three pair runs selected level 15 and had identical
+unfiltered chroma. Disabling lookahead throughout MB 315 alone gave
+5.707 at level 15. Full-frame streaming RGB matched dwebp.
+
+For all four severe pair losses within 1% of target, override only the
+final filter level before assembly. Verify identical `dwebp -nofilter
+-yuv` samples within each sweep; score normally decoded full frames.
+Numbers below are BA, not differences. Best of five is diagnostic only.
+
+| Scene / edge / default q to pair q | Default | Pair auto | Pair off | Best pair (level) |
+| --- | ---: | ---: | ---: | ---: |
+| 68178433 / 896 / 40 to 40 | 5.009 | 5.717 | 5.674 | 5.616 (30) |
+| 68178433 / 896 / 20 to 19 | 5.812 | 6.597 | 6.546 | 6.347 (24) |
+| 68178433 / 1920 / 17 to 17 | 6.709 | 7.127 | 7.530 | 6.992 (52) |
+| 67302561 / 896 / 75 to 73 | 2.763 | 3.134 | 2.813 | 2.813 (0) |
+
+At q19, lowering level 48 to 24 reduces the map at (120,475) from
+6.597 to 3.566 but exposes another peak at (447,109). At q17 both
+edges and pair use level 26, yet edges scores 5.783. The q17 peak
+is in the coarser segment where pair search is already off. A local
+lookahead veto or global filter cap is not sufficient. Test explicit
+zero versus unit low-frequency AC choices near the deadzone, charging
+token cost and checking downstream reconstruction, not a global retune.
+
+#### R37: selective low-frequency retention
+
+`--photo-trial directional-retain` builds on `directional-pair`. After
+choosing a predictor, retry the first horizontal or vertical AC only at
+the top-left 4x4 of a finer-segment macroblock with both neighbours.
+Require B_RD, B_VR, B_HD or B_TM and a nonzero DC with no surviving AC.
+Only the integer immediately below the deadzone qualifies (32 for step
+46 at 70%). Compare each signed unit separately against zero, refining
+DC and charging estimated token bits. Require lower ordinary SSE and
+lower rate plus boundary-weighted SSE. The latter weights the right
+column and bottom row feeding future predictors; it is not a simulation
+of subsequent decisions. Commit before reconstructing later blocks.
+
+Windows ARM64 -O3 `1fb51c2736e4`. The rule reproduced the Freesia q40
+diagnostic result (11078 bytes, BA 4.891, S2 68.463) without scene
+identifiers or coordinates. On the same 292 prior and 80 terrestrial
+switched settings, severe equal-q BA losses vs default were:
+
+| Search | Prior | Terrestrial |
+| --- | ---: | ---: |
+| Pair | 4 | 2 |
+| Retry 65-70% in all protected blocks | 5 | 2 |
+| Retry 65-70% at junctions | 5 | 4 |
+| Last integer, mixed-edge junctions | 4 | 3 |
+| Same, nonzero DC only and no AC | 3 | 2 |
+
+The final rule changed 82/292 and 11/80 files vs pair. Median incremental
+matched-size S2 and BA changes were below .001 in magnitude. Of the 21
+original regression brackets, 13 matched within 1% of target; three
+had severe BA losses instead of four. Four warm rotated runs at q25/75
+on 18 photos gave median wall/cycle ratios .985/.988 vs pair, peak
+working set 1.000; treat this as roughly cost-neutral. Replayed 944
+default/pair hashes and 100 inactive controls exactly.
+
+Keep opt-in. At 67308662 q20, BA rose from 5.714 to 6.684 vs pair
+(still .404 better than default). Both used filter level 24. With
+filtering disabled, BA was 5.717 for both; investigate the new filtered
+peak at (334,411) before considering promotion.
 
 **R39 `fitted-pair`.** Fit R30 vs R38 at 896 (28 training, six validation).
 Choose close-pair for integer mean block activity <=39, adaptive-band

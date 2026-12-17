@@ -108,6 +108,9 @@ def check_commons(cases, decoder, encoder, dwebp):
         png, _, width, height = cases[0]
         photo = next(case[0] for case in cases if max(case[2:]) == 896)
         check_photo_search(png, photo, encoder, decoder, scratch)
+        freesia = png.parents[1] / "lowkey" / "prepared" / "commons-68178433-le896.png"
+        if freesia.is_file():
+            check_ac_retention(freesia, encoder, decoder, dwebp, scratch)
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
         check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
@@ -124,6 +127,19 @@ def compare_oracle(webp, width, height, decoder, dwebp, actual, oracle, source=N
     pixels = actual.read_bytes()
     check_ppm(pixels, width, height, source or webp)
     require(pixels == oracle.read_bytes(), f"{source or webp}: decoder pixels differ from dwebp")
+
+
+def check_ac_retention(photo, encoder, decoder, dwebp, scratch):
+    output = scratch / "retain.webp"
+    for trial, vertical in (("directional-pair", 0), ("directional-retain", 1)):
+        run(encoder, "--q", "40", "--photo-trial", trial, photo, output)
+        dump, _ = run(decoder, "-dump_mb", output, "315")
+        block = re.search(rb"Y block0 coeff\[0\.\.15\]: ([^\r\n]+)", dump)
+        require(block and list(map(int, block[1].split())) == [-1, 0, 0, 0, vertical] + [0] * 11,
+                f"{trial}: unexpected Freesia junction coefficients")
+        compare_oracle(output, 647, 896, decoder, dwebp, scratch / "retain.ppm",
+                       scratch / "retain-ref.ppm", source=photo)
+    print("Freesia AC retention and decoder parity passed")
 
 
 def check_photo_search(small, photo, encoder, decoder, scratch):
@@ -157,7 +173,8 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
             (encode(photo, "--photo-trial", "adaptive-band"), encode(photo, "--photo-trial", "close-pair")),
             "fitted policy did not reproduce either branch")
     directional = ("directional-balanced", "directional-edges", "directional-peak",
-                   "directional-pair", "directional-rgb", "directional-boundary")
+                   "directional-pair", "directional-tight", "directional-retain",
+                   "directional-rgb", "directional-boundary")
     for trial in directional:
         require(encode(photo, "--photo-trial", trial) == default,
                 f"{trial} leaked into ordinary photo search")
