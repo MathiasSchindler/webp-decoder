@@ -648,7 +648,7 @@ typedef struct {
 	int dc_step, ac_step, quant_dc, quant_ac, quant_mode;
 	uint32_t deadzone;
 	int use_entropy_rate;
-	int fractional, texture;
+	int fractional, texture, frequency, weight;
 } EncBpredSearch;
 
 typedef struct {
@@ -672,6 +672,28 @@ static uint32_t texture_error(const uint8_t src[16], const uint8_t pred[16], con
 	return sum / 2;
 }
 
+// Transform the clipped pixels so I16 includes the actual reconstructed Y2 DC.
+static uint32_t frequency_error(const uint8_t src[16], const uint8_t pred[16], const int16_t res[16],
+                                int mode, int weight) {
+	uint8_t rec[16];
+	int16_t a[16], b[16];
+	for (int i = 0; i < 16; i++) rec[i] = clamp255_i32(pred[i] + res[i]);
+	if (mode == 2) {
+		static const uint8_t zero[16] = {0};
+		enc_vp8_ftransform4x4(src, 4, zero, 4, a);
+		enc_vp8_ftransform4x4(rec, 4, zero, 4, b);
+	} else {
+		enc_vp8_ftransform4x4(src, 4, rec, 4, a);
+	}
+	uint32_t sum = 0;
+	for (int i = 0; i < 16; i++) {
+		const int d = mode == 2 ? (int)magnitude_i16(a[i]) - (int)magnitude_i16(b[i]) : a[i];
+		const unsigned band = !i ? 4 : (i / 4 + i % 4 <= 2 ? 2 : 1);
+		sum += band * (unsigned)(d * d);
+	}
+	return (uint32_t)(((uint64_t)sum * weight) >> 10);
+}
+
 static uint32_t rate_penalty(uint32_t lambda, uint32_t q8, int fractional) {
 	if (!fractional) return lambda * rdo_rate_from_token_bits_q8(q8);
 	const uint64_t cost = ((uint64_t)lambda * q8 + 1024) >> 11;
@@ -680,7 +702,8 @@ static uint32_t rate_penalty(uint32_t lambda, uint32_t q8, int fractional) {
 
 static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t src[16], const uint8_t a[9],
                            const uint8_t left[4], const uint16_t* mode_bits, unsigned left_has,
-                           unsigned above_has, Vp8BMode mode, uint32_t cutoff, EncBpredCandidate* cand) {
+                           unsigned above_has, Vp8BMode mode, uint32_t cutoff, EncBpredCandidate* cand,
+                           const EncBpredCandidate* incumbent) {
 	EncProfile* sample = search->sample;
 	const uint32_t lambda = search->lambda;
 	const uint32_t signal = mode_bits ? (uint32_t)(((uint64_t)lambda * mode_bits[mode]) >> 11) :
@@ -692,6 +715,11 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 	}
 	uint64_t start = enc_profile_start(sample != NULL);
 	bpred4x4(cand->pred, a + 1, left, mode);
+	if (incumbent && mode_bits[mode] >= mode_bits[incumbent->mode] &&
+	    !memcmp(cand->pred, incumbent->pred, 16)) {
+		if (sample) sample->skipped_modes++;
+		return 0;
+	}
 	enc_vp8_ftransform4x4(src, 4, cand->pred, 4, cand->coeff);
 	rdo_quantize4x4_inplace(cand->coeff, search->quant_dc, search->quant_ac,
 	                       search->quant_mode, search->deadzone);
@@ -706,6 +734,7 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 	ENC_PROFILE_ADD(sample, sample_dc_ns, start);
 	uint32_t sse = sse4x4_src_vs_recon(src, cand->pred, cand->res);
 	if (search->texture) sse += texture_error(src, cand->pred, cand->res) * search->texture / 16;
+	if (search->frequency) sse += frequency_error(src, cand->pred, cand->res, search->frequency, search->weight);
 	cand->distortion = sse;
 	// Each coefficient contributes fewer than 32 decisions of at most 8 bits;
 	// the scaled total is below 4096. Avoid pruning if a custom lambda can wrap.
@@ -773,8 +802,8 @@ static int try_ac_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_
                           int dc_step, int ac_step, int plane, int16_t y2_dc,
                           uint8_t left_has, uint8_t above_has, uint32_t lambda,
                           const uint8_t probs[4][8][3][11], const int16_t* original_res,
-                          int16_t residual[16], int fast) {
-	if (fast) {
+                          int16_t residual[16], int flags) {
+	if (flags & ENC_TRELLIS_FAST) {
 		unsigned ac = 0;
 		for (int i = 1; i < 16; i++) ac += coeff[i] != 0;
 		if (ac < 2) return 0;
@@ -783,7 +812,8 @@ static int try_ac_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_
 	int16_t trial[16], original[16];
 	memcpy(trial, coeff, sizeof(trial));
 	enc_vp8_ftransform4x4(src, 4, pred, 4, original);
-	enc_vp8_trellis_ac(trial, original, ac_step, plane, first, left_has, above_has, lambda, probs);
+	enc_vp8_trellis(trial, original, flags & ENC_TRELLIS_DC ? dc_step : 0, ac_step,
+	                plane, first, left_has, above_has, lambda, probs);
 	if (memcmp(trial, coeff, sizeof(trial)) == 0) return 0;
 	const uint32_t old_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
 	    plane, first, left_has, above_has, coeff, NULL, probs);
@@ -807,6 +837,35 @@ static int try_ac_trellis(int16_t coeff[16], const uint8_t src[16], const uint8_
 	    sse4x4_boundary_shifted(src, pred, after, 0) > sse4x4_boundary_shifted(src, pred, baseline, 0)) return 0;
 	memcpy(coeff, trial, sizeof(trial));
 	if (residual) memcpy(residual, after, sizeof(after));
+	return 1;
+}
+
+static int edit_ac(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
+                   unsigned left, unsigned above) {
+	int index = 0;
+	for (int i = 1; i < 16; i++) {
+		if (magnitude_i16(best->coeff[i]) == 1 && i / 4 + i % 4 > index / 4 + index % 4) index = i;
+	}
+	if (!index) return 0;
+	int16_t trial[16], res[16];
+	memcpy(trial, best->coeff, sizeof(trial));
+	trial[index] = 0;
+	const uint32_t old = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left, above, best->coeff, NULL, search->probs);
+	const uint32_t bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left, above, trial, NULL, search->probs);
+	if (bits >= old) return 0;
+	dequant4x4_inplace(trial, search->dc_step, search->ac_step);
+	inv_dct4x4(trial, res);
+	if (sse4x4_boundary_shifted(src, best->pred, res, 0) >
+	    sse4x4_boundary_shifted(src, best->pred, best->res, 0)) return 0;
+	const uint32_t before = sse4x4_src_vs_recon(src, best->pred, best->res) +
+	    frequency_error(src, best->pred, best->res, 1, search->weight);
+	const uint32_t after = sse4x4_src_vs_recon(src, best->pred, res) +
+	    frequency_error(src, best->pred, res, 1, search->weight);
+	if (after >= before + rate_penalty(search->lambda, old - bits, 1)) return 0;
+	best->coeff[index] = 0;
+	memcpy(best->res, res, sizeof(res));
 	return 1;
 }
 
@@ -2139,11 +2198,22 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	const uint32_t uv_w = (w + 1u) >> 1;
 	const uint32_t uv_h = (h + 1u) >> 1;
 	uint16_t bmode_bits_q8[10][10][10];
+	uint8_t signal_order[10][10][10];
+	const int ordered = use_entropy_signal && tuning && tuning->ordered;
 	if (use_entropy_signal) {
 		for (int a = 0; a < 10; a++) {
 			for (int l = 0; l < 10; l++) {
 				for (int m = 0; m < 10; m++) {
 					bmode_bits_q8[a][l][m] = (uint16_t)enc_vp8_estimate_keyframe_bmode_bits_q8(a, l, m);
+					if (ordered) {
+						uint8_t* order = signal_order[a][l];
+						int j = m;
+						while (j && bmode_bits_q8[a][l][order[j - 1]] > bmode_bits_q8[a][l][m]) {
+							order[j] = order[j - 1];
+							j--;
+						}
+						order[j] = (uint8_t)m;
+					}
 				}
 			}
 		}
@@ -2356,6 +2426,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			sample_stage = enc_profile_start(sample != NULL);
 
 			uint32_t lambda_y = base_lambda;
+			int weight = 4;
+			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit)) {
+				const EncPhotoFeatures f = enc_photo_features(yuv, x0, y0);
+				const unsigned mask = f.activity * 256u / (256u + f.direction + f.chroma);
+				const unsigned scale = 64 * mask / (mask + 64);
+				weight = 8 - (int)(scale / 9);
+				if (tuning->local_lambda) lambda_y = (uint32_t)(((uint64_t)base_lambda * (224 + scale) + 128) >> 8);
+			}
 			if (tuning && tuning->spatial) {
 				const unsigned activity = enc_vp8_luma_activity(yuv, x0, y0);
 				if (activity < 32) lambda_y -= lambda_y / 8;
@@ -2365,7 +2443,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			    rdo_lambda_from_qindex((uint8_t)((qf.y1_dc + qf.y1_ac) / 2), lambda_mul, lambda_div) : lambda_y;
 			const EncBpredSearch search = {coeff_probs_override, sample, lambda_i4,
 			    qf.y1_dc, qf.y1_ac, quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct, use_entropy_rate,
-			    fractional, tuning ? tuning->texture : 0};
+			    fractional, tuning ? tuning->texture : 0, tuning ? tuning->frequency : 0, weight};
 			const unsigned gap = tuning ? tuning->shortlist_gap_pct : 0;
 			const int trace = tuning && tuning->trace_modes &&
 			    (mb_index & 127u) == ((mb_index >> 7) * 73u & 127u);
@@ -2422,6 +2500,11 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				int16_t y2q[16];
 				for (int i = 0; i < 16; ++i) y2q[i] = y2[i];
 				rdo_quantize4x4_inplace(y2q, quant.y2_dc, quant.y2_ac, 0, 0);
+				if (tuning && (tuning->ac_trellis & ENC_TRELLIS_Y2)) {
+					// The WHT doubles coefficient amplitude, so scale rate by four.
+					enc_vp8_trellis(y2q, y2, qf.y2_dc, qf.y2_ac, 1, 0, 0, 0,
+					                lambda_y * 4u, coeff_probs_override);
+				}
 				for (int i = 0; i < 16; ++i) y2[i] = y2q[i];
 				for (int n = 0; n < 16; ++n) {
 					rdo_quantize4x4_inplace(tmp[n], quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct);
@@ -2499,6 +2582,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					const uint32_t by = (uint32_t)(n >> 2) * 4u;
 					pred16_fill4x4(ref4, pred_tmp, bx, by);
 					if (search.texture) sse_mb += texture_error(source_y[n], ref4, res) * search.texture / 16;
+					if (search.frequency) sse_mb += frequency_error(source_y[n], ref4, res, search.frequency, weight);
 					for (uint32_t dy = 0; dy < 4; ++dy) {
 						for (uint32_t dx = 0; dx < 4; ++dx) {
 							const int idx = (int)(dy * 4u + dx);
@@ -2566,12 +2650,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					const uint32_t blk = sb_r * 4u + sb_c;
 					memcpy(src4, source_y[blk], sizeof(src4));
 					const uint16_t* mode_bits_q8 = NULL;
+					const uint8_t* order = NULL;
 					if (use_entropy_signal) {
 						const unsigned a = sb_r != 0 ? cand_b_modes[blk - 4u] :
 						                   mby != 0 ? rdo_neighbor_bmode(y_modes, b_modes, mb_index - mb_cols, 12u + sb_c) : B_DC_PRED;
 						const unsigned l = sb_c != 0 ? cand_b_modes[blk - 1u] :
 						                   mbx != 0 ? rdo_neighbor_bmode(y_modes, b_modes, mb_index - 1u, sb_r * 4u + 3u) : B_DC_PRED;
 						mode_bits_q8 = bmode_bits_q8[a][l];
+						if (ordered) order = signal_order[a][l];
 					}
 
 					const uint8_t incoming_l = sb_c ? y_has_sel[sb_r][sb_c - 1] :
@@ -2633,6 +2719,12 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					CandidateTrace audit;
 					if (trace) audit.adaptive_trials = 10;
 					for (int mi = 0; mi < cand_modes_count; mi++) {
+						if (mi == 4 && trace && mode_bits_q8 && candidates[0].cost <= lambda_i4)
+							audit.adaptive_trials = 4;
+						if (mi == 4 && mode_bits_q8 && tuning && tuning->expansion && candidates[0].cost <= lambda_i4) {
+							if (sample) sample->skipped_modes += 6;
+							break;
+						}
 						// In natural mode order, the remaining proxy signals cost
 						// at least one lambda after DC and two after HE. Ties keep
 						// the earlier candidate. The optional third unit is learned.
@@ -2648,11 +2740,20 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 								if (audit.adaptive_trials == 10) audit.adaptive_trials = (unsigned)mi;
 							}
 						}
-						const Vp8BMode mode = (Vp8BMode)cand_modes_sorted[mi];
+						const Vp8BMode mode = order ? (Vp8BMode)order[mi] : (Vp8BMode)cand_modes_sorted[mi];
 						EncBpredCandidate candidate;
-						const uint32_t cutoff = !trace && count == beam ? candidates[beam - 1].cost : UINT32_MAX;
+						uint32_t cutoff = !trace && count == beam ? candidates[beam - 1].cost : UINT32_MAX;
+						if (order && count) {
+							// Only strict loss rules out ties with a lower original mode ID.
+							if (((uint64_t)lambda_i4 * mode_bits_q8[mode] >> 11) > cutoff) {
+								if (sample) sample->skipped_modes += (unsigned)(10 - mi);
+								break;
+							}
+							if (mode < candidates[0].mode && cutoff < UINT32_MAX) cutoff++;
+						}
 						if (!bpred_candidate(&search, src4, A8, L4, mode_bits_q8, left_has_ctx,
-						                     above_has_ctx, mode, cutoff, &candidate)) continue;
+						                     above_has_ctx, mode, cutoff, &candidate,
+						                     count && mode_bits_q8 && tuning && tuning->duplicate ? candidates : NULL)) continue;
 						if (trace) {
 							audit.cost[mode] = candidate.cost;
 							audit.distortion[mode] = candidate.distortion;
@@ -2663,7 +2764,9 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							    incoming_a, candidate.coeff, coeff_probs_override);
 							audit.signal[mode] = mode_bits_q8 ? mode_bits_q8[mode] : rdo_bmode_signal_cost(mode) << 11;
 						}
-						keep_bpred_candidate(candidates, beam, &count, &candidate);
+						if (order && count && candidate.cost == candidates[0].cost && mode < candidates[0].mode)
+							candidates[0] = candidate;
+						else keep_bpred_candidate(candidates, beam, &count, &candidate);
 					}
 					if (trace) branch_range = audit.next_range[candidates[0].mode];
 					if (trace && trace_bpred_costs(satd_by_mode, &audit, (uint32_t)mb_index, blk,
@@ -2696,7 +2799,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							for (Vp8BMode m = B_DC_PRED; m <= B_HU_PRED; m++) {
 								EncBpredCandidate trial;
 								if (bpred_candidate(&search, next, above, left, bits, branch->has,
-								                    above_has, m, next_cost, &trial) && trial.cost < next_cost)
+								                    above_has, m, next_cost, &trial, NULL) && trial.cost < next_cost)
 									next_cost = trial.cost;
 							}
 							const uint64_t pair = (uint64_t)branch->cost + next_cost;
@@ -2710,11 +2813,25 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 
 					if (tuning && (tuning->ac_trellis & ENC_TRELLIS_BPRED)) {
 						const uint64_t trellis_start = enc_profile_start(sample != NULL);
-						if (try_ac_trellis(best->coeff, src4, best->pred, qf.y1_dc, qf.y1_ac, 3, 0,
+						int changed = try_ac_trellis(best->coeff, src4, best->pred, qf.y1_dc, qf.y1_ac, 3, 0,
 						                   left_has_ctx, above_has_ctx, lambda_y, coeff_probs_override, best->res, best->res,
-						                   tuning->ac_trellis & ENC_TRELLIS_FAST)) {
+						                   tuning->ac_trellis);
+						if (tuning->edit) {
+							const uint64_t start = enc_profile_start(sample != NULL);
+							const int edited = edit_ac(best, &search, src4, left_has_ctx, above_has_ctx);
+							if (sample) {
+								sample->edit_trials++;
+								sample->edits += edited;
+							}
+							ENC_PROFILE_ADD(sample, edit_ns, start);
+							changed |= edited;
+						}
+						if (changed) {
 							best->has = 0;
 							best->distortion = sse4x4_src_vs_recon(src4, best->pred, best->res);
+							if (search.frequency) best->distortion += frequency_error(src4, best->pred, best->res,
+							                                                         search.frequency, weight);
+							if (search.texture) best->distortion += texture_error(src4, best->pred, best->res) * search.texture / 16;
 							for (int i = 0; i < 16; i++) best->has |= (uint8_t)(best->coeff[i] != 0);
 						}
 						ENC_PROFILE_ADD(sample, sample_trellis_ns, trellis_start);

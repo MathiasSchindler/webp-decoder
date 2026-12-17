@@ -8,6 +8,71 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## R14-R26 photography trials
+
+**Defaults unchanged.** `--photo-trial NAME` runs one experiment on top of
+automatic `bpred-rdo`, not the legacy tuning defaults. Do not combine it
+with manual tuning, another trial or `--rdo-trace`. `off` is the control.
+`--profile` reports `photo_policy` (1 for the photo branch, 0 otherwise).
+Search and conversion trials also run on fallback images; `three`, `four`,
+`none`, `lambda6` and `lambda8` change only the photo branch.
+
+Windows ARM64, freestanding Clang -O3. SHA-256 prefixes: baseline
+`f6eeaaf860a0`, initial trials `daa55f41c69d`, trace and budget trials
+`aef4dbcb2179`, fog `dbb905cd04e8`, edit counters `ee307659cf83`,
+ordered search `468c8cec3a49`. The evaluation sweep covered Church,
+Elbrus and Emerald Swift, 896 long edge, q25/50/75/90. Three new
+[fog scenes](images/README.md#research-splits) used the same grid.
+Scores below are differences integrated over common log-byte intervals,
+not equal-q comparisons. Positive SSIMULACRA2 (S2) and negative Butteraugli
+(BA) are improvements. One timed run plus a separate profile per point
+is **screening**, not evidence of a small speedup. The benchmark checked
+every decoded RGB byte against dwebp. The final ordered-search build
+reproduced 546 native sample hashes across evaluation, training,
+validation, fog and the historical exceptions, plus 30 fitted decisions.
+
+| Trial | What changed and what happened |
+| --- | --- |
+| R14 `features` | Visible 16x16 statistics to stderr CSV. On Ella Valley q65, 2,128 blocks, Pearson correlation with decoded RGB MSE: gradient .947, prediction residual .930, mixed difference .923, variance .839, chroma .708, mean -.341, directional imbalance -.163. This is one scene, not noise classification. |
+| R15 `frequency`, `magnitude`, `haar` | Add band-weighted transform error of clipped reconstruction, transform magnitude error or Haar detail loss to SSE. Reconstructed I16 includes Y2. Median paired analysis ratios 1.10, 1.14, 1.13. Frequency S2 changes +.068/-.010/-.001; magnitude and Haar did not consistently improve both scores. |
+| R16 `masked` | Activity, direction and chroma modulate the band penalty. Church BA +.134, median analysis +11%. No visual approval. |
+| R17 `ordered`, `duplicate` | Sort modes by neighbor-dependent signal cost and preserve original ties, or reject identical predictors with no cheaper signal. See exact trials below. |
+| R18 `trellis`, `sparse`, `i16`, `uv`, `joint`, `y2` | Guarded I4 AC, sparse I4, I16 AC, UV AC, joint I4 DC/AC and I16 Walsh trials respectively. Existing EOB search retained. Evaluation analysis +43%, +19%, +17%, +16% for the first four. On fog, joint +37% with S2 -.270/-.015/-.052; Y2 +14% with S2 -.939/-2.439/-1.267. Per-plane calibration remains open. |
+| R19 `three`, `four`, `none` | Compact unused or identical classes and signal the complete VP8 probability tree. Three/four lost .295/.282 S2 on Swift; no segmentation lost 1.464. Four lost .153 to .385 on all fog scenes. |
+| R20 `local`, `local-only` | Bounded luma lambda (224..287)/256 with or without segmentation. With segmentation BA improved on all three fog scenes, but S2 fell .276 on Kent. Without segmentation S2 fell 1.349 on Swift. |
+| R21 `sharp`, `chroma1`, `chroma2` | Decoder RGB feedback, at most six chroma levels per iteration, accept only lower whole-image RGB SSE. Scratch: 3*width*height + 2*ceil(width/2)*ceil(height/2) bytes reused. Median conversion 1.75 ms baseline, 2.09 sharp, 5.37/7.14 iterative. Swift conversion MSE 16.91 -> 13.75 -> 12.25, but final BA +.019/+.114. |
+| R22 `guard`, `force`, manual `--rdo-legacy` | Dark residual guard changed no selection on the tested evaluation, fog and three historical training exceptions. Forcing photos on Elbrus gave +.442 S2 but +.120 BA. Forcing on 177573105 and 3603786 gave BA -.762 and +.216. One chroma iteration improved BA on all three training exceptions but hurt all three evaluation and fog scenes. Retain fallback. |
+| R23 `expand` | Stop after four modes when cost <= lambda, entropy signaling only. Exhaustive traces verified C decisions: 319 misses / 26,880 training blocks, 49 / 6,784 validation, worst validation regret 353 cost units. Median analysis savings 3.2% evaluation, .7% fog, below 10%; fog S2 fell on all three. |
+| R24 `edit` | After guarded I4 trellis, try dropping a high-band unit coefficient with a boundary guard and masked RD test. Only 25 accepted / 14,752 sampled trials, 62.6 us per acceptance including rejected probes, not necessarily emitted blocks. Evaluation analysis +51%, Church BA +.144. |
+| R25 `distilled` | Fit a one-split tree to edit vs trellis matched-size S2 curves, q35/65/85, first five lexicographic 896px originals each in training and validation. Edit if integer mean of block means <=82. All 30 C outputs matched the selected hashes. Mean validation S2 regret .177 (worst .576), vs .046 for editing above mean 63 and .131 for always trellis. Zero training regret did not generalize. |
+| R26 `lambda6`, `lambda8`, offline budget search | At .65 bpp Swift S2 43.14 baseline, 42.36/43.41 for lambda 6/8, 43.66 local, 41.93 four classes. No universal winner. |
+
+**Exact trials.** Six tuning/evaluation photos at 896, q0/25/75/100,
+one warmup then five rotated runs (120 pairs). Both variants and unflagged
+build matched the original bytes. Relative to the same build unflagged,
+ordered median wall ratio .985 (IQR .934-1.016), duplicate .994
+(.931-1.031); both median peak working set ratios 1.000. On 37 evaluation,
+training and validation scenes at q75, the same bytes required 63,553
+sampled candidate evaluations normally, 62,146 ordered or 62,082 duplicate.
+Timing variability and missing native Linux measurements preclude promotion.
+Linux x86-64 cross-linked with Clang allowing the pre-existing unused
+predictor warning. Windows smoke passed 36 decoder fixtures, nine round
+trips, segment ID/qindex, option, partition, determinism and cap checks.
+
+**Budget search.** [encode_budget.py](scripts/encode_budget.py) tests up to
+14 complete encodes, keeps highest feasible numeric q, probes around
+observed sizes without assuming monotonicity and checks actual RIFF length.
+It is not a perceptual oracle. A first pass missed Swift q1 by treating
+q0 like an ordinary endpoint (32.58 S2 loss); q1 is now explicitly checked
+before settling for q0. On the three evaluation scenes at .35/.65/1.2 bpp,
+all nine outputs matched the best feasible S2 on the measured grid
+(probes plus five-point quality steps and q1-4), not necessarily all 101
+qualities. Median utilization 98.22%, minimum 88.49%, 12-14 attempts,
+median 2.28 s including process launches, maximum child working set
+15,880,192 bytes. A one-byte cap returned nonzero without writing output.
+
+See [reproduction commands](quality.md#photography-trials).
+
 ## Automatic photo search
 
 2026-12-17, Windows ARM64, same toolchain as below. **Promoted for a

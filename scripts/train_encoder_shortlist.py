@@ -84,6 +84,23 @@ def audit_groups(rows):
         yield {"split": split, "pass": stage, "field": field, "value": value, **audit_rates(samples)}
 
 
+def photo_expansion(rows):
+    results = {}
+    for threshold in range(1, 5):
+        losses = []
+        stopped = 0
+        for row in rows:
+            costs = [row[f"cost{i}"] for i in range(10)]
+            stop = min(costs[:4]) <= threshold * row["lambda"]
+            if threshold == 1:
+                require(row["adaptive_trials"] == (4 if stop else 10), "C photo expansion mismatch")
+            stopped += stop
+            losses.append(min(costs[:4]) - min(costs) if stop else 0)
+        results[threshold] = {"stopped": stopped, "blocks": len(rows), "misses": sum(d > 0 for d in losses),
+                              "mean_regret": sum(losses) / len(rows), "max_regret": max(losses)}
+    return results
+
+
 def expansion(rows, threshold):
     losses = []
     trials = cost = 0
@@ -161,6 +178,12 @@ def main():
                 write_csv(args.out_dir / "trace.csv", rows)
                 write_csv(args.out_dir / "audit.csv", list(audit_groups(rows)))
                 report = {"encoder_sha256": sha256_file(Path(encoder)), "flags": flags}
+                if not flags:
+                    for split in (args.training_split, args.validation_split):
+                        # The legacy proxy encodes the DC signal as zero.
+                        photo = [r for r in rows if r["split"] == split and r["signal0"] != 0]
+                        if photo:
+                            report[f"{split}-photo-expansion"] = photo_expansion(photo)
                 for split, stage in sorted({(r["split"], r["pass"]) for r in rows}):
                     report[f"{split}-pass{stage}"] = audit_rates(
                         [r for r in rows if r["split"] == split and r["pass"] == stage])

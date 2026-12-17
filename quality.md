@@ -79,6 +79,54 @@ for timing. Try the fitted threshold using `--rdo-shortlist-gap N` in
 regular, untraced encodes. If quality is high (qindex below 12), the
 shortlist falls back to exhaustive search.
 
+## Photography trials
+
+See [R14-R26 results and trial names](encoder.md#r14-r26-photography-trials).
+Use a new directory for each benchmark. Keep the native encoder binary
+fixed across label collection and fitting. For example, with reference
+tools on PATH and the research build:
+
+```sh
+python scripts/prepare_commons_corpus.py --check-splits
+python scripts/prepare_commons_corpus.py --split fog
+python scripts/benchmark_encoder.py --split fog --edges 896 \
+  --scene commons-144326188 --scene commons-112478100 --scene commons-97364279 \
+  --q 25 50 75 90 --variant 'local=--photo-trial local' \
+  --variant 'joint=--photo-trial joint' --variant 'y2=--photo-trial y2' \
+  --variant 'chroma1=--photo-trial chroma1' --profile --timeout 25 \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2 --out-dir build/test-artifacts/fog
+python scripts/compare_encoder_maps.py --split fog --scene commons-97364279 \
+  --edges 896 --q 65 --features --conversion build/enc_conversion --out-dir build/test-artifacts/forest-map
+python scripts/train_encoder_shortlist.py --training-split training --validation-split validation \
+  --edges 896 --q 25 50 75 90 --audit-flags='' --out-dir build/test-artifacts/photo-trace
+```
+
+`features.csv` is in the same raster order as `ours.csv`; match x/y to
+origin_x/origin_y. `--conversion` tests baseline, sharpened and one/two
+feedback iterations and checks non-increasing RGB SSE for the latter.
+For entropy-signaled traces `adaptive_trials` records the four-mode
+expansion decision, not the proxy-mode decision. Traces remain exhaustive.
+
+For R25 use `benchmark_encoder.py` twice with `--split training` then
+`--split validation`, `--edges 896 --q 35 65 85 --ssimulacra2 ssimulacra2
+--variant 'edit=--photo-trial edit' --variant 'trellis=--photo-trial trellis'`.
+The reported pilot selected training IDs 120022105, 130975041, 147436965,
+154349123, 157329464 and validation IDs 16616059, 18866608, 217850,
+44822854, 46388947 (use `--scene commons-ID` for each). Then:
+
+```sh
+python scripts/fit_photo_policy.py --encoder build/encoder build/test-artifacts/training build/test-artifacts/validation
+python scripts/encode_budget.py --encoder build/encoder --cap 65228 --timeout 25 \
+  images/commons/evaluation/prepared/chinnathurai-church-le896.png build/capped.webp
+```
+
+The fit reports the split rule, decisions by input hash and regret; it
+does not modify the encoder. The separate budget driver requires a new
+output path and reports JSON with every attempt, elapsed time and peak
+child working set on Windows. `--trial local`, `three`, `four`, `lambda6`
+or `lambda8` changes one allocation decision. A failed search means no
+tested candidate fit, not proof that the cap is impossible.
+
 ## Encoder research tools
 
 Compare the automatic default with `--variant 'legacy=--rdo-legacy'`.

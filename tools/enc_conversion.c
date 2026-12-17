@@ -4,6 +4,7 @@
 #include "../src/vp8/vp8_yuv_rgb.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 // Test stream: planar I420 followed by RGB8 after decoder upsampling.
 static int write_conversion(const EncYuv420Image* im) {
@@ -33,15 +34,21 @@ static int write_conversion(const EncYuv420Image* im) {
 int main(int argc, char** argv) {
 	EncPngImage img;
 	EncYuv420Image yuv;
-	if (argc == 2 && enc_png_read_file(argv[1], &img) == 0) {
+	if ((argc == 2 || argc == 3) && enc_png_read_file(argv[1], &img) == 0) {
 		int rc = enc_yuv420_from_rgb_libwebp(img.data, img.width, img.height, img.width * img.channels,
 		                                     img.channels, &yuv);
-		enc_png_free(&img);
 		if (!rc) {
-			rc = write_conversion(&yuv);
+			if (argc == 3) {
+				if (!strcmp(argv[2], "sharp")) rc = enc_yuv420_sharpen_chroma(&yuv);
+				else if (!strcmp(argv[2], "1") || !strcmp(argv[2], "2"))
+					rc = enc_refine_chroma(&yuv, img.data, img.channels, argv[2][0] - '0');
+				else rc = -1;
+			}
+			if (!rc) rc = write_conversion(&yuv);
 			enc_yuv420_free(&yuv);
-			if (!rc) return 0;
 		}
+		enc_png_free(&img);
+		if (!rc) return 0;
 	}
 	static const char msg[] = "enc_conversion: expected a readable PNG and writable stdout\n";
 	os_write_all(OS_STDERR, msg, sizeof(msg) - 1);

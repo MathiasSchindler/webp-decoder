@@ -67,7 +67,7 @@ try {
     if ($Research) {
         $output = Join-Path $build 'enc_conversion.exe'
         $files = @('tools\enc_conversion.c', 'src\common\fmt.c', 'src\encoder\enc_png.c', 'src\encoder\enc_rgb_to_yuv.c',
-                   'src\encoder\enc_gamma_tables.c', 'src\vp8\vp8_yuv_rgb.c')
+                   'src\encoder\enc_gamma_tables.c', 'src\encoder\enc_chroma.c', 'src\vp8\vp8_yuv_rgb.c')
         Invoke-Tool $clangPath ($common + $files + $imports + @($builtins, '-O3', '-o', $output))
         Write-Output "Built $output"
     }

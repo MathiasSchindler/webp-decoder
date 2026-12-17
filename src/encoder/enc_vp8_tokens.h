@@ -252,8 +252,8 @@ uint32_t enc_vp8_estimate_keyframe_uv_mode_bits_q8(int uv_mode);
 uint32_t enc_vp8_estimate_keyframe_bmode_bits_q8(int above_bmode, int left_bmode, int bmode);
 uint8_t enc_vp8_keyframe_bmode_from_ymode(uint8_t ymode);
 
-// Keep DC fixed; first_coeff is 1 for I16 luma and 0 for chroma or B_PRED.
-void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_step,
+// A zero dc_step keeps DC fixed. I16 luma starts at coefficient 1.
+void enc_vp8_trellis(int16_t block[16], const int16_t original[16], int dc_step, int ac_step,
                         int plane_idx, int first_coeff, uint8_t left_has, uint8_t above_has,
                         uint32_t lambda, const uint8_t coeff_probs_override[4][8][3][11]);
 

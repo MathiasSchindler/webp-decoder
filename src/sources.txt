@@ -13,7 +13,8 @@ decoder src/decoder/vp8_recon.c
 decoder src/decoder/vp8_loopfilter.c
 decoder src/decoder/yuv2rgb_ppm.c
 decoder src/decoder/yuv2rgb_png.c
-decoder src/vp8/vp8_yuv_rgb.c
+shared src/vp8/vp8_yuv_rgb.c
+encoder src/encoder/enc_chroma.c
 encoder src/encoder_main.c
 encoder src/encoder/enc_png.c
 encoder src/encoder/enc_rgb_to_yuv.c

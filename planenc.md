@@ -131,10 +131,24 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R11 | Improve spatial bit allocation (M11) | [Tapered detail segmentation promoted; activity lambda opt-in][photo] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
 | R12 | Batch and vectorize measured hot kernels | [ARM64 boundary SSE and reconstruction reuse promoted; x86 native open][followup] | `src/encoder/`, `src/arch/` |
 | R13 | Learn when extra search pays off (M28) | [Offline rule tested; speed gate missed][research] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
+| R14 | Classify photographic activity and texture | [P1 - Feature maps measured][cycle2] | `src/encoder/enc_segmentation.c` |
+| R15 | Measure frequency-weighted transform distortion | [P1 - Mixed][cycle2] | `src/encoder/enc_transform.c`, `src/encoder/enc_recon.c` |
+| R16 | Adapt perceptual RDO to local contrast | [P1 - Masking regressed][cycle2] | `src/encoder/enc_recon.c` |
+| R17 | Improve candidate ordering and exact pruning | [P1 - Exact; speed inconclusive][cycle2] | `src/encoder/enc_recon.c` |
+| R18 | Recalibrate rate-distortion optimized quantization (RDOQ) | [P1 - Joint and Y2 tested; tuning open][cycle2] | `src/encoder/enc_vp8_tokens.c`, `src/encoder/enc_recon.c` |
+| R19 | Test three- and four-segment adaptive quantization | [P2 - Retain two][cycle2] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
+| R20 | Allocate bits with continuous local lambda | [P2 - Mixed][cycle2] | `src/encoder/enc_recon.c` |
+| R21 | Optimize chroma using decoder reconstruction | [P2 - Conversion win only][cycle2] | `src/encoder/enc_chroma.c`, `tools/enc_conversion.c` |
+| R22 | Distinguish noise, dark detail and natural texture | [P2 - Guard inconclusive][cycle2] | `src/encoder/enc_segmentation.c`, `src/encoder_main.c` |
+| R23 | Learn candidate expansion and refinement decisions | [P2 - Expansion missed speed gate][cycle2] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
+| R24 | Optimize perceptually important coefficients selectively | [P3 - Sparse edits tested][cycle2] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R25 | Distill an offline perceptual teacher into integer rules | [P3 - Stump overfit][cycle2] | `scripts/fit_photo_policy.py`, `src/encoder_main.c` |
+| R26 | Optimize whole-image rate-distortion and target size | [P3 - Offline bounded search][cycle2] | `scripts/encode_budget.py`, `scripts/benchmark_encoder.py` |
 
 [research]: encoder.md#r01-r13-native-arm64-experiments
 [followup]: encoder.md#count-only-search-and-entropy-signaling
 [photo]: encoder.md#automatic-photo-search
+[cycle2]: encoder.md#r14-r26-photography-trials
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -425,6 +439,157 @@ list of switches users must discover.
   reuse and the best current default, including feature costs. Report tail
   regret, actual time and quality on unseen scenes; retain M28's speed gate
   for shortlist replacements.
+
+### Photography research cycle: R14-R26
+
+P1 is the first priority, P2 builds on those results, and P3 covers
+longer-term experiments. Start R14 and R15 together, use them in R16,
+and carry their findings into R18-R22. **R17 can proceed independently.**
+Apply the [completion and promotion checklist](#completion-and-default-promotion)
+to every milestone. Keep production code deterministic, dependency-free C11
+without libc. Emit standard VP8 keyframes requiring no decoder changes.
+
+The [first measured pass][cycle2] does not close all of the criteria below.
+The three used fog scenes are now development data. Keep the fourth unseen.
+Still needed: independent night/high-ISO and portrait data, matched-size
+visual review, per-plane lambda fitting, refinement labels, and native x86
+measurements. No experimental policy was promoted.
+
+Prerequisites for comparing new policies:
+
+- Make it possible to vary one decision on top of [automatic photo search][photo].
+  Explicit tuning flags currently start from legacy settings. Preserve that
+  contract and `--rdo-legacy`; verify that a disabled experiment reproduces
+  unflagged bytes on both the photo and fallback paths. Record the selected
+  policy, binary hash and flags for each measurement.
+- Treat the 45 previously consulted originals as development data. Extend
+  R01 with fresh, disjoint photographs, including high-ISO and night scenes,
+  stars, skin, feathers, fur, foliage, fog, smooth skies, defocused backgrounds
+  and saturated edges. Reserve unseen originals for final confirmation.
+  Keep the four [previous outliers][photo] as explicit regression cases.
+
+### R14 - Classify photographic activity and texture
+
+- Extend R11's variance and chroma measurements with gradient strength,
+  direction consistency, local brightness, high-frequency energy and
+  prediction residuals. Reuse existing calculations where available.
+- Start in diagnostic mode. Compare feature maps with R03 error maps and
+  measure each feature's cost and predictive value on independent photos.
+  Retain only features that help downstream decisions beyond variance alone.
+
+### R15 - Measure frequency-weighted transform distortion
+
+- Reuse the forward 4x4 transform. Compare weighted coefficient error and
+  magnitude loss separately against pixel SSE and R10's Haar term. Separate
+  DC, low and high frequencies; account for I16's Y2 transform.
+- Check rankings against actual clipped reconstruction, including rounding
+  and saturated pixels. Measure extra work and final filtered RGB quality.
+  Do not substitute an approximation for an exact pruning bound.
+
+### R16 - Adapt perceptual RDO to local contrast
+
+- Use R14 activity and contrast to vary the R15 distortion weights. Compare
+  with ordinary SSE and fixed weights at the same rate model and lambda.
+  Preserve subtle gradients and isolated detail as well as texture energy.
+- Confirm zero weight restores baseline bytes. Inspect matched-size crops
+  for banding, ringing, waxy skin and exaggerated noise. Report worst cases
+  alongside perceptual scores and the added cost per candidate.
+
+### R17 - Improve candidate ordering and exact pruning
+
+- Try likely modes first using neighbors, signaling costs or cheap direction
+  estimates. Measure duplicate predictors before caching equivalent work;
+  charge each mode's own signaling cost. Preserve original tie order even
+  when a later-tested mode ties the incumbent.
+- Extend R08 bounds before quantization, DC refinement or rate evaluation
+  only where a safe lower bound is established. Differentially test against
+  exhaustive search. Require identical bytes and report work avoided and
+  net latency including ordering and cache overhead.
+
+### R18 - Recalibrate rate-distortion optimized quantization (RDOQ)
+
+- Rebaseline the guarded AC trellis on the photo policy. Test joint DC/AC
+  choices, earlier end-of-block decisions and Y2 optimization separately.
+  Compare R15-R16 distortion with coefficient SSE and fit lambda separately
+  for I4, I16 and chroma using R04 replay and R07 units.
+- Compare full, sparse and selectively enabled trellis. Reconstruct with
+  signaled quantizers, check predictor boundaries and measure final bytes,
+  perceptual quality and time. Keep expensive quality tradeoffs opt-in.
+
+### R19 - Test three- and four-segment adaptive quantization
+
+- Compare R14-based three- and four-class maps with the current tapered
+  two-segment policy and no segmentation. Include all map and header bits.
+  Collapse empty or unhelpful classes and bound quantizer deltas.
+- Check segment IDs, probabilities and effective quantizers with decoder
+  dumps. Test uniform and partial blocks, high-quality size spikes and
+  visible transitions between neighboring regions.
+
+### R20 - Allocate bits with continuous local lambda
+
+- Extend R11's activity weighting with a bounded integer lambda scale from
+  R14-R16. Compare local weighting alone, segmentation alone and both
+  together without changing the signaled reconstruction steps.
+- Check neutral-scale byte parity, overflow, spatial consistency and
+  whole-image rate drift. Use R03 maps to show where bits moved and whether
+  the resulting quality gains justify the extra analysis.
+
+### R21 - Optimize chroma using decoder reconstruction
+
+- Extend the conversion probe to compare gamma-aware downsampling,
+  `--chroma-sharp` and bounded iterative chroma correction. Use decoder
+  upsampling to estimate RGB error; stop when improvements no longer pay.
+- Separate conversion-only gains from gains after quantization and filtering.
+  Check neutral colors, skin tones, saturated edges, odd dimensions and
+  clipping. Report quality, time and scratch space per iteration.
+
+### R22 - Distinguish noise, dark detail and natural texture
+
+- Test whether R14 features separate sensor noise from stars, fine hair,
+  foliage and low-contrast gradients better than the current image-wide
+  brightness and size rules. Include bright scenes with dark regions.
+- Compare automatic decisions with both forced policies. Measure incorrect
+  selections, lost detail, noise amplification and selector cost. Preserve
+  the conservative fallback where evidence is weak.
+
+### R23 - Learn candidate expansion and refinement decisions
+
+- Extend R13 traces with R14 features, incumbent cost, neighbor modes,
+  coefficient activity and measured work. Predict the benefit per unit of
+  time of another candidate, DC refinement or R18 trellis work.
+- Fit small integer trees or tables offline. Verify C decisions against
+  held-out traces and retain exact search when uncertain. Compare with
+  R17 and existing shortlists, including feature cost and tail regret.
+  Retain M28's 10% analysis-time target for shortlist replacements.
+
+### R24 - Optimize perceptually important coefficients selectively
+
+- Start from R18 winners. Rank expensive coefficients by estimated visibility
+  and test reductions or removal using R16 masking and local reconstruction.
+  Account for subsequent predictions, coefficient contexts and filtering.
+- Compare local estimates with complete re-encodes. Report perceptual loss
+  per byte saved and time per accepted edit. Keep iterative whole-image
+  optimization offline or opt-in unless it clears the default gate.
+
+### R25 - Distill an offline perceptual teacher into integer rules
+
+- Use expensive R24 trials or offline perceptual measurements to label
+  decisions. Compare a simple heuristic with a small learned table or tree
+  using only features available at the production decision point.
+- Hold out complete scenes. Verify integer C predictions, bound table size
+  and measure runtime, quality and worst-case regret against both teacher
+  and heuristic. Require no runtime model files or inference libraries.
+
+### R26 - Optimize whole-image rate-distortion and target size
+
+- Use the fixed-budget harness to establish the best measured result under
+  each cap. Test bounded quality search and frame-level lambda adjustment
+  before combining them with R19-R20 allocation. Do not assume monotonic
+  file size or compare only at equal numeric quality.
+- Verify final container bytes against the cap and report unreachable
+  targets explicitly. Measure budget utilization, quality gap to the best
+  measured feasible result, retries, total time and peak memory. Keep
+  target-size operation separate from ordinary quality-based encoding.
 
 ---
 

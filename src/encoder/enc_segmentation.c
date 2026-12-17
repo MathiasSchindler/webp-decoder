@@ -47,13 +47,46 @@ static uint32_t chroma_detail(const EncYuv420Image* yuv, uint32_t x, uint32_t y)
 	return energy / (4u * w * h);
 }
 
-static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, int strength, EncVp8Segmentation* out) {
+static unsigned magnitude(int v) { return (unsigned)(v < 0 ? -v : v); }
+
+EncPhotoFeatures enc_photo_features(const EncYuv420Image* yuv, uint32_t x, uint32_t y) {
+	const unsigned w = yuv->width - x < 16 ? yuv->width - x : 16;
+	const unsigned h = yuv->height - y < 16 ? yuv->height - y : 16;
+	unsigned sum = 0, dx = 0, dy = 0, high = 0, residual = 0;
+	for (unsigned r = 0; r < h; r++) {
+		const uint8_t* row = yuv->y + (size_t)(y + r) * yuv->y_stride + x;
+		const uint8_t* prev = r ? row - yuv->y_stride : row;
+		for (unsigned c = 0; c < w; c++) {
+			const int v = row[c], left = c ? row[c - 1] : v;
+			sum += v;
+			dx += magnitude(v - left);
+			dy += magnitude(v - prev[c]);
+			if (r && c) {
+				high += magnitude(v - left - prev[c] + prev[c - 1]);
+				residual += magnitude(v - ((left + prev[c] + 1) >> 1));
+			}
+		}
+	}
+	const unsigned n = w * h, inner = w > 1 && h > 1 ? (w - 1) * (h - 1) : 1;
+	return (EncPhotoFeatures){enc_vp8_luma_activity(yuv, x, y), sum / n, (dx + dy) / n,
+	    magnitude((int)dx - (int)dy) * 256 / (dx + dy + 1), high / inner, residual / inner,
+	    chroma_detail(yuv, x / 2, y / 2)};
+}
+
+static uint8_t probability(size_t zeros, size_t total) {
+	if (!total) return 255;
+	const size_t prob = (zeros * 256u + total / 2u) / total;
+	return (uint8_t)(prob == 0 ? 1 : prob > 255 ? 255 : prob);
+}
+
+static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, int strength, int classes,
+                              EncVp8Segmentation* out) {
 	if (!out) {
 		errno = EINVAL;
 		return -1;
 	}
 	*out = (EncVp8Segmentation){0};
-	if (!yuv || !yuv->y || yuv->y_stride < yuv->width || qindex < 0 || qindex > 127 || strength < 0 ||
+	if (classes < 2 || classes > 4 || !yuv || !yuv->y || yuv->y_stride < yuv->width || qindex < 0 || qindex > 127 || strength < 0 ||
 	    (detail && (!yuv->u || !yuv->v || yuv->uv_stride < (yuv->width + 1u) / 2u))) {
 		errno = EINVAL;
 		return -1;
@@ -73,8 +106,14 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 	uint64_t total = 0;
 	for (uint32_t r = 0; r < rows; r++) {
 		for (uint32_t c = 0; c < cols; c++) {
-			uint16_t v = enc_vp8_luma_activity(yuv, c * 16u, r * 16u);
-			if (detail) {
+			uint16_t v;
+			if (classes > 2) {
+				const EncPhotoFeatures f = enc_photo_features(yuv, c * 16u, r * 16u);
+				v = (uint16_t)(f.activity * 256u / (256u + f.chroma + f.direction));
+			} else {
+				v = enc_vp8_luma_activity(yuv, c * 16u, r * 16u);
+			}
+			if (detail && classes == 2) {
 				// Do not give coarse quantizers to sharp chroma edges with little luma contrast.
 				v = (uint16_t)(v * 256u / (256u + chroma_detail(yuv, c * 8u, r * 8u)));
 			}
@@ -83,36 +122,56 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 		}
 	}
 	const uint16_t threshold = (uint16_t)(total / count);
-	size_t flat = 0;
-	for (size_t i = 0; i < count; i++) flat += variance[i] <= threshold;
-	if (flat == count) {
-		free(variance);
-		return 0;
-	}
-
 	uint8_t* ids = malloc(count);
 	if (!ids) {
 		free(variance);
 		errno = ENOMEM;
 		return -1;
 	}
-	for (size_t i = 0; i < count; i++) ids[i] = variance[i] > threshold;
+	size_t groups[4] = {0}, hist[4] = {0};
+	for (size_t i = 0; i < count; i++) {
+		const unsigned v = variance[i];
+		ids[i] = classes == 2 ? v > threshold :
+		    (v > threshold / 2u) + (v > threshold * 2u) + (classes == 4 && v > threshold);
+		groups[ids[i]]++;
+	}
 	free(variance);
-
-	const size_t prob = (flat * 256u + count / 2u) / count;
+	uint8_t remap[4] = {0};
+	int8_t dq[4] = {0};
+	unsigned used = 0;
+	for (int k = 0; k < classes; k++) {
+		if (!groups[k]) continue;
+		const int delta = (2 * k - classes + 1) * strength / (classes - 1);
+		if (!used || dq[used - 1] != delta) dq[used++] = (int8_t)delta;
+		remap[k] = (uint8_t)(used - 1);
+		hist[used - 1] += groups[k];
+	}
+	if (used < 2) {
+		free(ids);
+		return 0;
+	}
+	if (used < (unsigned)classes) {
+		for (size_t i = 0; i < count; i++) ids[i] = remap[ids[i]];
+	}
+	const size_t left = hist[0] + hist[1];
 	*out = (EncVp8Segmentation){
 		.ids = ids,
 		.count = count,
-		.dq = {(int8_t)-strength, (int8_t)strength},
-		.prob_flat = (uint8_t)(prob == 0 ? 1 : prob > 255 ? 255 : prob),
+		.dq = {dq[0], dq[1], dq[2], dq[3]},
+		.prob = {probability(left, count), probability(hist[0], left), probability(hist[2], count - left)},
 	};
 	return 0;
 }
 
 int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 0, 4, out);
+	return build_segmentation(yuv, qindex, 0, 4, 2, out);
 }
 
 int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, int strength, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 1, strength, out);
+	return build_segmentation(yuv, qindex, 1, strength, 2, out);
+}
+
+int enc_vp8_segmentation_classes(const EncYuv420Image* yuv, int qindex, int strength, int classes,
+                                 EncVp8Segmentation* out) {
+	return build_segmentation(yuv, qindex, 1, strength, classes, out);
 }

@@ -381,7 +381,7 @@ static uint64_t trellis_error(int16_t original, int level, int step) {
 	return (uint64_t)(error * error) * 512u;
 }
 
-void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_step,
+void enc_vp8_trellis(int16_t block[16], const int16_t original[16], int dc_step, int ac_step,
                         int plane_idx, int first_coeff, uint8_t left_has, uint8_t above_has,
                         uint32_t lambda, const uint8_t coeff_probs_override[4][8][3][11]) {
 	const uint8_t (*plane)[3][num_dct_tokens - 1] =
@@ -403,8 +403,9 @@ void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_st
 			uint64_t cost;
 		} candidates[4];
 		int count = 0;
-		zero_tail += pos ? trellis_error(original[i], 0, ac_step) : 0;
-		for (int j = 0; j < (pos == 0 ? 1 : 4); j++) {
+		const int step = pos ? ac_step : dc_step;
+		zero_tail += step ? trellis_error(original[i], 0, step) : 0;
+		for (int j = 0; j < (step ? 4 : 1); j++) {
 			if ((j == 1 && base == 0) || (j == 2 && (base == 0 || base == sign)) ||
 			    (j == 3 && base == -sign)) continue;
 			const int level = levels[j];
@@ -417,7 +418,7 @@ void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_st
 			const uint32_t extra_bits = (mag ? 256u : 0u) +
 			    (extra_probs ? cost_write_extra_q8(extra_probs, extra) : 0u);
 			const unsigned next = mag == 0 ? 0u : mag == 1 ? 1u : 2u;
-			candidates[count++].cost = (pos ? trellis_error(original[i], level, ac_step) : 0u) +
+			candidates[count++].cost = (step ? trellis_error(original[i], level, step) : 0u) +
 			    (uint64_t)lambda * extra_bits + cost[pos + 1][next];
 		}
 		for (int ctx = 0; ctx < 3; ctx++) {
@@ -426,7 +427,7 @@ void enc_vp8_trellis_ac(int16_t block[16], const int16_t original[16], int ac_st
 			uint64_t best = UINT64_MAX;
 			choice[pos][ctx] = 0;
 			end[pos][ctx] = 0;
-			if (!previous_zero && (pos != 0 || base == 0)) {
+			if (!previous_zero && (step || base == 0)) {
 				best = zero_tail + (uint64_t)lambda * cost_bool_put_q8(probs[0], 0);
 				end[pos][ctx] = 1;
 			}
@@ -939,7 +940,7 @@ static void enc_write_segmentation(EncBoolEncoder* e, const EncVp8Segmentation* 
 	enc_bool_put(e, 128, 1); // update_segment_feature_data
 	enc_bool_put(e, 128, 0); // delta mode
 	for (int i = 0; i < 4; i++) {
-		const int delta = i < ENC_VP8_SEGMENT_COUNT ? seg->dq[i] : 0;
+		const int delta = seg->dq[i];
 		enc_bool_put(e, 128, delta != 0);
 		if (delta != 0) {
 			enc_bool_put_literal(e, (uint32_t)(delta < 0 ? -delta : delta), 7);
@@ -948,11 +949,10 @@ static void enc_write_segmentation(EncBoolEncoder* e, const EncVp8Segmentation* 
 	}
 	for (int i = 0; i < 4; i++) enc_bool_put(e, 128, 0); // no filter deltas
 
-	// Only the left branch (segments 0 and 1) needs a signaled probability.
-	enc_bool_put(e, 128, 0);
-	enc_bool_put(e, 128, seg->prob_flat != 255);
-	if (seg->prob_flat != 255) enc_bool_put_literal(e, seg->prob_flat, 8);
-	enc_bool_put(e, 128, 0);
+	for (int i = 0; i < 3; i++) {
+		enc_bool_put(e, 128, seg->prob[i] != 255);
+		if (seg->prob[i] != 255) enc_bool_put_literal(e, seg->prob[i], 8);
+	}
 }
 
 static void enc_part0_for_grid(EncBoolEncoder* e,
@@ -1046,8 +1046,9 @@ static void enc_part0_for_grid(EncBoolEncoder* e,
 			uint32_t mb_index = mb_r * mb_cols + mb_c;
 
 			if (segmentation) {
-				enc_bool_put(e, 255, 0);
-				enc_bool_put(e, segmentation->prob_flat, segmentation->ids[mb_index]);
+				const unsigned id = segmentation->ids[mb_index];
+				enc_bool_put(e, segmentation->prob[0], id >> 1);
+				enc_bool_put(e, segmentation->prob[1 + (id >> 1)], id & 1);
 			}
 			if (mb_skip_coeff) {
 				uint8_t skip = mb_skip_coeff[mb_index] ? 1u : 0u;

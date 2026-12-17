@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -106,7 +107,7 @@ def check_commons(cases, decoder, encoder, dwebp):
             encode_checks += 1
         png, _, width, height = cases[0]
         photo = next(case[0] for case in cases if max(case[2:]) == 896)
-        check_photo_search(png, photo, encoder, scratch)
+        check_photo_search(png, photo, encoder, decoder, scratch)
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
         check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
@@ -125,7 +126,7 @@ def compare_oracle(webp, width, height, decoder, dwebp, actual, oracle, source=N
     require(pixels == oracle.read_bytes(), f"{source or webp}: decoder pixels differ from dwebp")
 
 
-def check_photo_search(small, photo, encoder, scratch):
+def check_photo_search(small, photo, encoder, decoder, scratch):
     output = scratch / "photo-search.webp"
 
     def encode(png, *flags):
@@ -135,6 +136,27 @@ def check_photo_search(small, photo, encoder, scratch):
     policy = ("--rdo-single", "--rdo-fractional", "--bpred-rdo-signal", "entropy",
               "--bpred-rdo-lambda-mul", "7", "--bpred-rdo-qscale-uv-ac", "100")
     default = encode(photo)
+    for path in (small, photo):
+        baseline = encode(path)
+        for trial in ("off", "features", "duplicate", "ordered"):
+            require(encode(path, "--photo-trial", trial) == baseline, f"{trial} changed bytes on {path}")
+    for trial, offsets in (("three", (-4, 0, 4)), ("four", (-4, -1, 1, 4))):
+        encode(photo, "--photo-trial", trial)
+        grid, _ = run(decoder, "-dump_mb", output, "csv")
+        pairs = {tuple(map(int, row.split(b",")[1:3])) for row in grid.splitlines()[1:]}
+        require(pairs == {(i, 26 + d) for i, d in enumerate(offsets)}, f"{trial}: unexpected segments {pairs}")
+    run(encoder, "--photo-trial", "masked", "--rdo-legacy", photo, output, status=2)
+    budget = scratch / "budget.webp"
+    command = ("-B", ROOT / "scripts" / "encode_budget.py", "--encoder", encoder, "--cap")
+    report, _ = run(sys.executable, *command, "1", small, budget, status=1)
+    failed = json.loads(report)
+    require(not budget.exists() and failed["winner"] is None, "infeasible budget wrote output")
+    require(1 in {r["q"] for r in failed["attempts"]}, "search missed the q0/q1 policy boundary")
+    cap = len(encode(small, "--q", "75"))
+    report, _ = run(sys.executable, *command, str(cap), small, budget)
+    result = json.loads(report)
+    require(result["winner"]["bytes"] == budget.stat().st_size <= cap and len(result["attempts"]) <= 14,
+            "bounded search exceeded size or retry limit")
     require(default == encode(photo, *policy, "--segmentation-detail"), "q75 photo search not selected")
     require(default == encode(photo, "--rdo-trace"), "tracing changed automatic search")
     legacy = encode(photo, "--rdo-legacy")
@@ -264,7 +286,9 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
                  ("--rdo-lookahead", "2"), ("--rdo-lookahead", "4"), ("--rdo-shortlist-gap", "120"),
                  ("--rdo-single",), ("--rdo-fast-first",), ("--rdo-fractional",), ("--rdo-contexts", "--mb-skip"),
                  ("--rdo-step-lambda", "--segmentation"), ("--rdo-texture", "4"), ("--rdo-spatial",),
-                 ("--rdo-adaptive",)):
+                 ("--rdo-adaptive",), ("--photo-trial", "masked"), ("--photo-trial", "edit"),
+                 ("--photo-trial", "chroma2"), ("--photo-trial", "expand"),
+                 ("--photo-trial", "joint"), ("--photo-trial", "y2")):
         run(encoder, "--q", "35", *opts, png, a)
         run(encoder, "--q", "35", *opts, png, b)
         require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "images" / "commons-sources.json"
 EVALUATION_SOURCES = ROOT / "images" / "commons-evaluation-sources.json"
 CORPUS = ROOT / "images" / "commons"
-SPLITS = ("tuning", "evaluation", "training", "validation", "holdout")
+SPLITS = ("tuning", "evaluation", "training", "validation", "holdout", "fog")
 USER_AGENT = "webp-decoder-corpus/1.0 (https://github.com/MathiasSchindler/webp-decoder)"
 CHUNK_SIZE = 1 << 20
 RESIZE = ["-auto-orient", "-colorspace", "sRGB", "-filter", "Lanczos"]
@@ -100,7 +100,7 @@ def check_splits():
         sources = json.loads(manifest.read_text(encoding="utf-8"))["sources"]
         categories = {}
         for source in sources:
-            if split in ("training", "validation", "holdout"):
+            if split not in ("tuning", "evaluation"):
                 required = ("id", "sha256", "url", "commons_page", "scene_group", "category",
                             "metadata_revision", "creator", "attribution", "license")
                 if source.get("split") != split or not all(source.get(k) for k in required):

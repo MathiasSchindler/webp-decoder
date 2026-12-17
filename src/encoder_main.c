@@ -68,6 +68,7 @@ static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "  --parallel-tokens    Write 2, 4, or 8 token partitions in parallel\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens-auto  Use up to four workers for large 4/8-partition frames\n");
 	fmt_write_str(OS_STDERR, "  --profile            Write stage timings and sampled RDO times as CSV to stderr\n");
+	fmt_write_str(OS_STDERR, "  --photo-trial NAME   One automatic-policy experiment (see encoder.md)\n");
 }
 
 static void write_path_error(const char* path, const char* msg) {
@@ -86,10 +87,12 @@ static void print_profile(const EncProfile* p) {
 		"final_probabilities", "partition_header", "tokens", "token_prepare", "token_jobs",
 		"sample_uv", "sample_bpred", "sample_i16", "sample_forward_quant",
 		"sample_dc_refine", "sample_coefficient_rate", "sample_trellis",
+		"sample_edit",
 		"sample_macroblocks", "parallel_jobs",
 		"sample_candidates", "sample_pruned", "sample_skipped_modes", "sample_dc_changes", "sample_zero_blocks", "early_blocks",
 		"pass_mbs", "changed_y", "changed_uv", "changed_coeffs", "changed_b",
 		"changed_probs", "sample_changed_boundaries",
+		"sample_edit_trials", "sample_edits",
 	};
 	const uint64_t values[] = {
 		p->png_ns, p->yuv_ns, p->segmentation_ns, p->analysis_ns, p->assembly_ns, p->output_ns,
@@ -98,15 +101,17 @@ static void print_profile(const EncProfile* p) {
 		p->final_probs_ns, p->header_ns, p->token_ns, p->token_prepare_ns, p->token_jobs_ns,
 		p->sample_uv_ns, p->sample_bpred_ns, p->sample_i16_ns, p->sample_forward_ns,
 		p->sample_dc_ns, p->sample_rate_ns, p->sample_trellis_ns,
+		p->edit_ns,
 		p->sampled_mbs, p->token_workers,
 		p->candidates, p->pruned, p->skipped_modes, p->dc_changes, p->zero_blocks, p->early_blocks,
 		p->pass_mbs, p->changed_y, p->changed_uv, p->changed_coeffs, p->changed_b,
 		p->changed_probs, p->changed_boundaries,
+		p->edit_trials, p->edits,
 	};
 	fmt_write_str(OS_STDERR, "metric,unit,value\n");
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		fmt_write_str(OS_STDERR, names[i]);
-		fmt_write_str(OS_STDERR, i < 24 ? ",ns," : ",count,");
+		fmt_write_str(OS_STDERR, i < 25 ? ",ns," : ",count,");
 		fmt_write_u64(OS_STDERR, values[i]);
 		fmt_write_nl(OS_STDERR);
 	}
@@ -154,6 +159,28 @@ static int use_photo_search(const EncYuv420Image* yuv) {
 	return sum >= 64 * pixels;
 }
 
+static int photo_detail(const EncYuv420Image* im, int dump, int distilled) {
+	unsigned dark = 0, count = 0, brightness = 0;
+	if (dump) fmt_write_str(OS_STDERR, "x,y,activity,mean,gradient,direction,high,residual,chroma\n");
+	for (unsigned y = 0; y < im->height; y += 16) {
+		for (unsigned x = 0; x < im->width; x += 16) {
+			const EncPhotoFeatures f = enc_photo_features(im, x, y);
+			dark += f.mean < 64 && f.residual >= 2 && f.high <= f.gradient;
+			brightness += f.mean;
+			count++;
+			if (dump) {
+				const unsigned values[] = {x, y, f.activity, f.mean, f.gradient, f.direction, f.high, f.residual, f.chroma};
+				for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+					if (i) fmt_write_str(OS_STDERR, ",");
+					fmt_write_u32(OS_STDERR, values[i]);
+				}
+				fmt_write_nl(OS_STDERR);
+			}
+		}
+	}
+	return distilled ? brightness / count <= 82 : dark * 4 >= count;
+}
+
 int main(int argc, char** argv) {
 	int quality = 75;
 	int token_partitions = 1;
@@ -163,6 +190,8 @@ int main(int argc, char** argv) {
 	int enable_mb_skip = 0;
 	int enable_segmentation = 0;
 	int automatic_search = 1;
+	const char* trial = NULL;
+	int classes = 2, iterations = 0, force = 0, guard = 0, dump = 0, distilled = 0, photo_lambda = 7;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
 	int bpred_rdo_lambda_mul = 10;
@@ -249,6 +278,11 @@ int main(int argc, char** argv) {
 		if (strcmp(argv[argi], "--rdo-trace") == 0) {
 			trace_modes = 1;
 			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--photo-trial") == 0 && !trial && argi + 1 < argc) {
+			trial = argv[argi + 1];
+			argi += 2;
 			continue;
 		}
 		// Manual tuning below retains its original defaults, independent of option order.
@@ -515,6 +549,52 @@ int main(int argc, char** argv) {
 		fmt_write_str(OS_STDERR, "error: trace/profile and gap/fixed shortlists are mutually exclusive\n");
 		return 2;
 	}
+	if (trial) {
+		if (!automatic_search || mode != ENC_MODE_BPRED_RDO || trace_modes) {
+			fmt_write_str(OS_STDERR, "error: --photo-trial requires automatic bpred-rdo without tracing\n");
+			return 2;
+		}
+		if (!strcmp(trial, "features")) dump = 1;
+		else if (!strcmp(trial, "force")) force = 1;
+		else if (!strcmp(trial, "guard")) guard = 1;
+		else if (!strcmp(trial, "distilled")) distilled = 1;
+		else if (!strcmp(trial, "lambda6")) photo_lambda = 6;
+		else if (!strcmp(trial, "lambda8")) photo_lambda = 8;
+		else if (!strcmp(trial, "frequency")) tuning.frequency = 1;
+		else if (!strcmp(trial, "magnitude")) tuning.frequency = 2;
+		else if (!strcmp(trial, "masked")) tuning.frequency = 3;
+		else if (!strcmp(trial, "haar")) tuning.texture = 4;
+		else if (!strcmp(trial, "duplicate")) tuning.duplicate = 1;
+		else if (!strcmp(trial, "ordered")) tuning.ordered = 1;
+		else if (!strcmp(trial, "expand")) tuning.expansion = 1;
+		else if (!strcmp(trial, "trellis")) ac_trellis = ENC_TRELLIS_BPRED;
+		else if (!strcmp(trial, "joint")) ac_trellis = ENC_TRELLIS_BPRED | ENC_TRELLIS_DC;
+		else if (!strcmp(trial, "y2")) ac_trellis = ENC_TRELLIS_Y2;
+		else if (!strcmp(trial, "sparse")) ac_trellis = ENC_TRELLIS_BPRED | ENC_TRELLIS_FAST;
+		else if (!strcmp(trial, "i16")) ac_trellis = ENC_TRELLIS_I16;
+		else if (!strcmp(trial, "uv")) ac_trellis = ENC_TRELLIS_UV;
+		else if (!strcmp(trial, "edit")) {
+			ac_trellis = ENC_TRELLIS_BPRED;
+			tuning.edit = 1;
+		} else if (!strcmp(trial, "three")) classes = 3;
+		else if (!strcmp(trial, "four")) classes = 4;
+		else if (!strcmp(trial, "none")) classes = 0;
+		else if (!strcmp(trial, "local")) tuning.local_lambda = 1;
+		else if (!strcmp(trial, "local-only")) {
+			tuning.local_lambda = 1;
+			classes = 0;
+		} else if (!strcmp(trial, "sharp")) sharp_chroma = 1;
+		else if (!strcmp(trial, "chroma1")) iterations = 1;
+		else if (!strcmp(trial, "chroma2")) iterations = 2;
+		else if (strcmp(trial, "off")) {
+			fmt_write_str(OS_STDERR, "error: unknown --photo-trial\n");
+			return 2;
+		}
+		if (dump && enable_profile) {
+			fmt_write_str(OS_STDERR, "error: features and profile both require stderr\n");
+			return 2;
+		}
+	}
 	const int auto_filter = loopfilter_override == 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
 	if (auto_filter && mode != ENC_MODE_BPRED_RDO) {
 		fmt_write_str(OS_STDERR, "error: --loopfilter-auto requires --mode bpred-rdo\n");
@@ -549,7 +629,8 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
-	if (sharp_chroma && enc_yuv420_sharpen_chroma(&yuv) != 0) {
+	if ((sharp_chroma && enc_yuv420_sharpen_chroma(&yuv) != 0) ||
+	    (iterations && enc_refine_chroma(&yuv, img.data, img.channels, iterations) != 0)) {
 		write_path_error(in_path, "chroma pre-emphasis failed");
 		enc_yuv420_free(&yuv);
 		enc_png_free(&img);
@@ -561,18 +642,25 @@ int main(int argc, char** argv) {
 	EncVp8Segmentation segments = {0};
 	const int base_q = enc_vp8_qindex_from_quality_libwebp(quality);
 	int strength = 4;
-	if (automatic_search && mode == ENC_MODE_BPRED_RDO && quality > 0 && use_photo_search(&yuv)) {
+	if (dump) photo_detail(&yuv, 1, 0);
+	if (distilled) {
+		ac_trellis = ENC_TRELLIS_BPRED;
+		tuning.edit = photo_detail(&yuv, 0, 1);
+	}
+	const int photo = automatic_search && mode == ENC_MODE_BPRED_RDO &&
+	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, 0, 0))));
+	if (photo) {
 		tuning.single_pass = 1;
 		tuning.fractional = 1;
 		bpred_rdo_signal_mode = 1;
-		bpred_rdo_lambda_mul = 7;
+		bpred_rdo_lambda_mul = photo_lambda;
 		bpred_rdo_qscale_uv_ac_pct = 100;
-		enable_segmentation = 2;
+		enable_segmentation = classes;
 		// A fixed +/-4 shifts flat regions close to lossless at high quality.
 		if (base_q < 20) strength = base_q < 8 ? 0 : base_q / 4 - 1;
 	}
-	if (enable_segmentation && (enable_segmentation == 2
-	        ? enc_vp8_segmentation_from_detail(&yuv, base_q, strength, &segments)
+	if (enable_segmentation && (enable_segmentation >= 2
+	        ? enc_vp8_segmentation_classes(&yuv, base_q, strength, enable_segmentation, &segments)
 	        : enc_vp8_segmentation_from_luma(&yuv, base_q, &segments)) != 0) {
 		write_path_error(in_path, "segmentation failed");
 		enc_yuv420_free(&yuv);
@@ -728,7 +816,10 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	ENC_PROFILE_ADD(profile, output_ns, start);
-	if (profile) print_profile(profile);
+	if (profile) {
+		print_profile(profile);
+		fmt_write_str(OS_STDERR, photo ? "photo_policy,count,1\n" : "photo_policy,count,0\n");
+	}
 
 	free(vp8);
 	free(coeffs);

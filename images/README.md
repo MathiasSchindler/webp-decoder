@@ -91,6 +91,7 @@ python scripts/prepare_commons_corpus.py --check-splits
 python scripts/prepare_commons_corpus.py --split training
 python scripts/prepare_commons_corpus.py --split validation
 python scripts/prepare_commons_corpus.py --split holdout
+python scripts/prepare_commons_corpus.py --split fog
 ```
 
 Use `--offline` once originals are present. Downloads stop on errors, including
@@ -98,6 +99,10 @@ rate limits. The audit checks IDs, source hashes, URLs, pages and scene groups
 across splits; give related images the same `scene_group` when adding records.
 Inspect likely near-duplicates manually. The holdout was used for the frozen
 R01-R13 defaults; don't tune against its scores.
+
+The separate [fog split](commons-fog-sources.json) adds four forest scenes
+for R14-R26. Reserve `commons-146881886` for confirmation; use `--scene`
+to select the other three for development. These are not night-scene tests.
 
 ## Attribution
 

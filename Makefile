@@ -117,7 +117,7 @@ enc_m05_yuvdump: $(ENC_M05_YUVDUMP_BIN)
 .PHONY: enc_conversion
 enc_conversion: $(BUILD_DIR)/enc_conversion
 
-$(BUILD_DIR)/enc_conversion: tools/enc_conversion.c src/encoder/enc_png.c src/encoder/enc_rgb_to_yuv.c \
+$(BUILD_DIR)/enc_conversion: tools/enc_conversion.c src/encoder/enc_png.c src/encoder/enc_rgb_to_yuv.c src/encoder/enc_chroma.c \
 	src/encoder/enc_gamma_tables.c src/vp8/vp8_yuv_rgb.c src/arch/x86_64/vp8_yuv_rgb_x86.c $(POSIX_OS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_COMMON) -o $@ $^
@@ -384,7 +384,7 @@ NOLIBC_SHARED := $(CODEC_SHARED) $(POSIX_OS) src/platform/nolibc.c \
 NOLIBC_DECODER_SRC := $(SRC) $(NOLIBC_SHARED) src/platform/linux/worker.c \
 	src/arch/x86_64/vp8_loopfilter_x86.c src/arch/x86_64/vp8_yuv_rgb_x86.c
 NOLIBC_ENCODER_SRC := $(ENCODER_SRC) $(NOLIBC_SHARED) \
-	src/platform/linux/parallel.c src/arch/x86_64/linux_thread.S
+	src/platform/linux/parallel.c src/arch/x86_64/linux_thread.S src/arch/x86_64/vp8_yuv_rgb_x86.c
 CODEC_HEADERS := $(wildcard src/*/*.h src/arch/x86_64/*.h)
 
 NOLIBC_LTO := -flto

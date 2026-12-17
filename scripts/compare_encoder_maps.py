@@ -73,6 +73,13 @@ def conversion_probe(args, tools, directory, png, source, w, h, ref_q):
     write_png_rgb(directory / "uncompressed.png", w, h, rgb)
     error = sum((a - b) ** 2 for a, b in zip(rgb, source))
     results = {"conversion_sse": error, "conversion_psnr": 10 * math.log10(255**2 * len(rgb) / error) if error else None}
+    for option in ("sharp", "1", "2"):
+        trial = run([executable(args.conversion), png, option], args.timeout).stdout
+        require(len(trial) == len(stream) and trial[:w*h] == stream[:w*h], "chroma trial changed luma or layout")
+        trial_error = sum((a - b) ** 2 for a, b in zip(trial[size:], source))
+        results[f"conversion_{option}_sse"] = trial_error
+    require(results["conversion_2_sse"] <= results["conversion_1_sse"] <= error,
+            "iterative chroma correction increased RGB error")
     uncompressed = directory / "original.ppm"
     if os.name == "nt":
         # cwebp's WIC reader supports BMP rather than PPM.
@@ -107,7 +114,12 @@ def compare(args):
         w, h, source = read_ppm_p6(src)
         require((w, h) == (image["width"], image["height"]), "wrong RGB dimensions")
         ours, ref = directory / "ours.webp", directory / "cwebp.webp"
-        run([tools["encoder"], "--q", str(args.q), png, ours], args.timeout)
+        flags = ["--photo-trial", "features"] if args.features else []
+        encoded = run([tools["encoder"], "--q", str(args.q), *flags, png, ours], args.timeout)
+        if args.features:
+            features = list(csv.DictReader(io.StringIO(encoded.stderr.decode("ascii"))))
+            require(len(features) == ((w + 15) // 16) * ((h + 15) // 16), "incomplete feature grid")
+            write_csv(directory / "features.csv", features)
         target = ours.stat().st_size
         trial = directory / "trial.webp"
         best = None
@@ -135,6 +147,7 @@ if __name__ == "__main__":
     for name in ("magick", "cwebp", "dwebp", "webpinfo"):
         parser.add_argument(f"--{name}", default=name)
     parser.add_argument("--scene", required=True)
+    parser.add_argument("--features", action="store_true", help="save macroblock features in raster order")
     parser.add_argument("--conversion", help="enc_conversion executable for uncompressed RGB and I420 controls")
     parser.add_argument("--split", choices=SPLITS, default="tuning")
     parser.add_argument("--edges", nargs="+", type=int, default=[320, 896])

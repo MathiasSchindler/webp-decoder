@@ -61,6 +61,7 @@ typedef struct {
 	int trace_skip;
 	int single_pass, fast_first, fractional, contexts, step_lambda;
 	int texture, spatial, early_i16, adaptive_search;
+	int frequency, local_lambda, duplicate, ordered, expansion, edit;
 	EncProfile* profile;
 } EncBpredRdoTuning;
 
@@ -69,6 +70,8 @@ enum EncTrellisFlags {
 	ENC_TRELLIS_I16 = 2u,
 	ENC_TRELLIS_UV = 4u,
 	ENC_TRELLIS_FAST = 8u,
+	ENC_TRELLIS_DC = 16u,
+	ENC_TRELLIS_Y2 = 32u,
 };
 
 int enc_vp8_recon_alloc(uint32_t width, uint32_t height, EncVp8ReconPlanes* out);
