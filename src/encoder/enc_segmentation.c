@@ -47,13 +47,13 @@ static uint32_t chroma_detail(const EncYuv420Image* yuv, uint32_t x, uint32_t y)
 	return energy / (4u * w * h);
 }
 
-static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, EncVp8Segmentation* out) {
+static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, int strength, EncVp8Segmentation* out) {
 	if (!out) {
 		errno = EINVAL;
 		return -1;
 	}
 	*out = (EncVp8Segmentation){0};
-	if (!yuv || !yuv->y || yuv->y_stride < yuv->width || qindex < 0 || qindex > 127 ||
+	if (!yuv || !yuv->y || yuv->y_stride < yuv->width || qindex < 0 || qindex > 127 || strength < 0 ||
 	    (detail && (!yuv->u || !yuv->v || yuv->uv_stride < (yuv->width + 1u) / 2u))) {
 		errno = EINVAL;
 		return -1;
@@ -61,7 +61,6 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 	uint32_t cols, rows;
 	if (enc_vp8_mb_grid(yuv->width, yuv->height, &cols, &rows) != 0) return -1;
 	const size_t count = (size_t)cols * rows;
-	int strength = 4;
 	if (strength > qindex) strength = qindex;
 	if (strength > 127 - qindex) strength = 127 - qindex;
 	if (strength == 0 || count == 1) return 0;
@@ -111,9 +110,9 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 }
 
 int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 0, out);
+	return build_segmentation(yuv, qindex, 0, 4, out);
 }
 
-int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 1, out);
+int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, int strength, EncVp8Segmentation* out) {
+	return build_segmentation(yuv, qindex, 1, strength, out);
 }

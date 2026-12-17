@@ -105,6 +105,8 @@ def check_commons(cases, decoder, encoder, dwebp):
             compare_oracle(encoded, width, height, decoder, dwebp, actual, oracle, source=png)
             encode_checks += 1
         png, _, width, height = cases[0]
+        photo = next(case[0] for case in cases if max(case[2:]) == 896)
+        check_photo_search(png, photo, encoder, scratch)
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
         check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
@@ -121,6 +123,28 @@ def compare_oracle(webp, width, height, decoder, dwebp, actual, oracle, source=N
     pixels = actual.read_bytes()
     check_ppm(pixels, width, height, source or webp)
     require(pixels == oracle.read_bytes(), f"{source or webp}: decoder pixels differ from dwebp")
+
+
+def check_photo_search(small, photo, encoder, scratch):
+    output = scratch / "photo-search.webp"
+
+    def encode(png, *flags):
+        run(encoder, *flags, png, output)
+        return output.read_bytes()
+
+    policy = ("--rdo-single", "--rdo-fractional", "--bpred-rdo-signal", "entropy",
+              "--bpred-rdo-lambda-mul", "7", "--bpred-rdo-qscale-uv-ac", "100")
+    default = encode(photo)
+    require(default == encode(photo, *policy, "--segmentation-detail"), "q75 photo search not selected")
+    require(default == encode(photo, "--rdo-trace"), "tracing changed automatic search")
+    legacy = encode(photo, "--rdo-legacy")
+    require(default != legacy and legacy == encode(photo, "--bpred-rdo-signal", "proxy"),
+            "manual RDO settings did not preserve legacy behavior")
+    require(encode(small) == encode(small, "--rdo-legacy"), "small photo did not use fallback")
+    require(encode(photo, "--q", "0") == encode(photo, "--rdo-legacy", "--q", "0"),
+            "quality zero did not use fallback")
+    require(encode(photo, "--q", "95") == encode(photo, "--q", "95", *policy),
+            "high quality still uses segmentation")
 
 
 def check_segmentation(png, width, height, decoder, encoder, dwebp, scratch):

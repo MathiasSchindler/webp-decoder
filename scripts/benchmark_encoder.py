@@ -333,6 +333,10 @@ def benchmark(args):
     metric = args.rank or metrics[-1]
     require(metric in metrics, f"{metric}: specify its metric executable before selecting it")
     photos = list(inputs(args.split, args.corpus_dir, args.edges))
+    if args.scene:
+        missing = set(args.scene) - {image["scene"] for _, image in photos}
+        require(not missing, f"unknown scenes in {args.split}: {sorted(missing)}")
+        photos = [(path, image) for path, image in photos if image["scene"] in args.scene]
     raw_rows, selected, curves, profiles = [], [], [], []
     with tempfile.TemporaryDirectory(prefix="webp-encoder-") as directory:
         scratch = Path(directory)
@@ -360,6 +364,7 @@ def benchmark(args):
     metadata = {
         "host": {"platform": platform.platform(), "machine": platform.machine()},
         "split": args.split, "source_manifest_sha256": sha256_file(manifest),
+        "scenes": sorted({image["scene"] for _, image in photos}),
         "tools": {name: {"path": path, "sha256": sha256_file(Path(path))} for name, path in tools.items()},
         "variants": [vars(v) for v in variants], "qualities": args.q, "budgets_bpp": args.bpp,
         "edges": args.edges, "runs": args.runs, "timeout_seconds": args.timeout,
@@ -390,6 +395,7 @@ def main():
     parser.add_argument("--reference-methods", type=int, nargs="+", choices=range(7), default=[4],
                         help="additional cwebp methods; method 4 is always included")
     parser.add_argument("--split", choices=SPLITS, default="tuning")
+    parser.add_argument("--scene", action="append", help="restrict to this scene ID (repeatable)")
     parser.add_argument("--corpus-dir", type=Path, help="override the selected split's prepared directory")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--edges", type=int, nargs="+", default=[896])

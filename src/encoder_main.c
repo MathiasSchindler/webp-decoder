@@ -33,19 +33,23 @@ static void usage(const char* argv0) {
 	                 "  --loopfilter | --lf    Enable fixed quantizer-based deblocking\n"
 	                 "  --no-loopfilter      Disable deblocking\n"
 	                 "  --loopfilter-auto    Select deblocking from reconstructed edges (bpred-rdo default)\n"
+	                 "  --rdo-legacy         Use the previous two-pass defaults instead of automatic photo tuning\n"
+	                 "  Automatic for bpred-rdo at q>0 with at least 262144 pixels and mean Y >= 64.\n"
+	                 "  Photo tuning: single pass, fractional entropy costs, lambda 7, UV AC 100, detail segmentation.\n"
+	                 "  Explicit RDO, segmentation, chroma, trellis or token-probability options start from legacy settings.\n"
 	                 "  --segmentation       Enable variance-based quantization (bpred-rdo only)\n"
 	                 "  --token-probs <default|adaptive|adaptive2>  Emit coefficient token prob updates. Default: adaptive\n"
 	                 "  --mb-skip              Experimental: signal mb_skip_coeff and omit tokens for all-zero MBs\n"
-	                 "  --bpred-rdo-lambda-mul N  Tune bpred-rdo: multiply lambda(qindex) by N (default 10)\n"
+	                 "  --bpred-rdo-lambda-mul N  Tune bpred-rdo: multiply lambda(qindex) by N (legacy 10)\n"
 	                 "  --bpred-rdo-lambda-div N  Tune bpred-rdo: divide lambda(qindex) by N (default 1)\n"
 	                 "  --bpred-rdo-rate <proxy|entropy|dry-run>  Tune bpred-rdo: rate estimator (default dry-run)\n"
-	                 "  --bpred-rdo-signal <proxy|entropy>  Tune bpred-rdo: mode signaling cost model (default proxy)\n"
+	                 "  --bpred-rdo-signal <proxy|entropy>  Tune bpred-rdo: mode signaling cost model (legacy proxy)\n"
 	                 "  --bpred-rdo-quant <default|ac-deadzone>  Tune bpred-rdo: quantization tweak (default ac-deadzone)\n"
 	                 "  --bpred-rdo-ac-deadzone N  Tune bpred-rdo: AC deadzone threshold percent (default 70)\n"
 	                 "  --bpred-rdo-qscale-y-dc N  Tune bpred-rdo: scale Y DC quant step percent (default 100)\n"
 	                 "  --bpred-rdo-qscale-y-ac N  Tune bpred-rdo: scale Y AC quant step percent (default 100)\n"
 	                 "  --bpred-rdo-qscale-uv-dc N  Tune bpred-rdo: scale UV DC quant step percent (default 100)\n"
-	                 "  --bpred-rdo-qscale-uv-ac N  Tune bpred-rdo: scale UV AC quant step percent (default 130)\n"
+	                 "  --bpred-rdo-qscale-uv-ac N  Tune bpred-rdo: scale UV AC quant step percent (legacy 130)\n"
 	                 "  --bpred-rdo-satd-prune-k N  Tune bpred-rdo: keep best N 4x4 modes by SATD before full eval (default 0=off)\n");
 	fmt_write_str(OS_STDERR, "  --trellis            Optimize selected B_PRED luma AC coefficients (dry-run only)\n");
 	fmt_write_str(OS_STDERR, "  --trellis-i16        Try trellis on selected I16 luma AC (dry-run only)\n");
@@ -138,6 +142,18 @@ static int parse_mode(const char* s, EncMode* out) {
 	return -1;
 }
 
+static int use_photo_search(const EncYuv420Image* yuv) {
+	const uint64_t pixels = (uint64_t)yuv->width * yuv->height;
+	if (pixels < 512u * 512u) return 0;
+	// Preserve two-pass analysis for dark, low-contrast detail such as star fields.
+	uint64_t sum = 0;
+	for (uint32_t y = 0; y < yuv->height; y++) {
+		const uint8_t* row = yuv->y + (size_t)y * yuv->y_stride;
+		for (uint32_t x = 0; x < yuv->width; x++) sum += row[x];
+	}
+	return sum >= 64 * pixels;
+}
+
 int main(int argc, char** argv) {
 	int quality = 75;
 	int token_partitions = 1;
@@ -146,6 +162,7 @@ int main(int argc, char** argv) {
 	int loopfilter_override = -1;
 	int enable_mb_skip = 0;
 	int enable_segmentation = 0;
+	int automatic_search = 1;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
 	int bpred_rdo_lambda_mul = 10;
@@ -227,6 +244,17 @@ int main(int argc, char** argv) {
 		if (strcmp(argv[argi], "--mb-skip") == 0) {
 			enable_mb_skip = 1;
 			argi += 1;
+			continue;
+		}
+		if (strcmp(argv[argi], "--rdo-trace") == 0) {
+			trace_modes = 1;
+			argi++;
+			continue;
+		}
+		// Manual tuning below retains its original defaults, independent of option order.
+		if (argi < argc - 2) automatic_search = 0;
+		if (strcmp(argv[argi], "--rdo-legacy") == 0) {
+			argi++;
 			continue;
 		}
 		if (strcmp(argv[argi], "--segmentation") == 0) {
@@ -393,11 +421,6 @@ int main(int argc, char** argv) {
 			argi += 2;
 			continue;
 		}
-		if (strcmp(argv[argi], "--rdo-trace") == 0) {
-			trace_modes = 1;
-			argi++;
-			continue;
-		}
 		if (strcmp(argv[argi], "--trellis-i16") == 0) {
 			ac_trellis |= ENC_TRELLIS_I16;
 			argi++;
@@ -536,10 +559,21 @@ int main(int argc, char** argv) {
 
 	start = enc_profile_start(enable_profile);
 	EncVp8Segmentation segments = {0};
-	int (*segmentation_builder)(const EncYuv420Image*, int, EncVp8Segmentation*) =
-	    enable_segmentation == 2 ? enc_vp8_segmentation_from_detail : enc_vp8_segmentation_from_luma;
-	if (enable_segmentation && segmentation_builder(
-	        &yuv, enc_vp8_qindex_from_quality_libwebp(quality), &segments) != 0) {
+	const int base_q = enc_vp8_qindex_from_quality_libwebp(quality);
+	int strength = 4;
+	if (automatic_search && mode == ENC_MODE_BPRED_RDO && quality > 0 && use_photo_search(&yuv)) {
+		tuning.single_pass = 1;
+		tuning.fractional = 1;
+		bpred_rdo_signal_mode = 1;
+		bpred_rdo_lambda_mul = 7;
+		bpred_rdo_qscale_uv_ac_pct = 100;
+		enable_segmentation = 2;
+		// A fixed +/-4 shifts flat regions close to lossless at high quality.
+		if (base_q < 20) strength = base_q < 8 ? 0 : base_q / 4 - 1;
+	}
+	if (enable_segmentation && (enable_segmentation == 2
+	        ? enc_vp8_segmentation_from_detail(&yuv, base_q, strength, &segments)
+	        : enc_vp8_segmentation_from_luma(&yuv, base_q, &segments)) != 0) {
 		write_path_error(in_path, "segmentation failed");
 		enc_yuv420_free(&yuv);
 		enc_png_free(&img);

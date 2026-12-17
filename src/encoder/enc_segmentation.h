@@ -22,7 +22,7 @@ typedef struct {
 
 // The caller frees ids. An empty map means no useful split or quantizer delta.
 int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out);
-int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out);
+int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, int strength, EncVp8Segmentation* out);
 
 static inline int enc_vp8_segmentation_valid(const EncVp8Segmentation* seg, size_t count) {
 	if (!seg) return 1;

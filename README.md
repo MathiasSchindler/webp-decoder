@@ -93,8 +93,16 @@ encoding if the background matters. Output is always lossy and opaque.
 The default `bpred-rdo` mode selects deblocking from reconstructed edges.
 Use `--loopfilter` for fixed quantizer-based levels or `--no-loopfilter`
 to disable it. Other modes keep filtering off unless `--loopfilter` is set.
-Use `--segmentation` with `bpred-rdo` to try variance-based macroblock
-quantization. It is off by default.
+
+At quality above zero, `bpred-rdo` automatically uses a single search pass,
+fractional entropy costs and chroma-aware segmentation for images with at
+least 262,144 pixels and mean converted Y of at least 64. Segmentation
+weakens at high quality. Smaller or darker images keep the two-pass search.
+Use `--rdo-legacy` to restore the previous defaults on any input.
+Explicit RDO tuning, trellis, segmentation, chroma or token probability
+options start from the previous settings, so existing experiments still
+select their original policies. Profiling and tracing do not change selection.
+
 Use `--partitions 2`, `--partitions 4`, or `--partitions 8` to split tokens
 by macroblock row. `--parallel-tokens` writes those partitions concurrently
 on Linux x86-64 and Windows ARM64 without changing the bytes.
@@ -106,24 +114,16 @@ partition and serial writing.
 coefficient trials with dry-run `bpred-rdo`; add `--trellis-fast` to
 skip blocks with fewer than two nonzero AC coefficients. Experimental
 alternatives include `--chroma-sharp` for 4:2:0 pre-emphasis,
-`--segmentation-detail` for chroma-aware bit allocation, and
-`--rdo-lookahead 2|4` for horizontal block-pair search. None is enabled
-by default. Use `--profile` to report encoder stage timings as CSV on
+`--segmentation` for luma-only or `--segmentation-detail` for chroma-aware
+bit allocation with a fixed maximum delta, and `--rdo-lookahead 2|4` for
+horizontal block-pair search. Use `--profile` to report encoder stage timings as CSV on
 stderr without changing the WebP output.
 
 The default search evaluates I16 first, skips 4x4 candidates that cannot
 win on signaling cost alone and counts arithmetic shifts instead of writing
 temporary token bytes. These optimizations preserve the encoded bytes.
-For a faster **non-exact** alternative with better compression on the
-Commons photo set, try:
-
-```sh
-build/encoder --rdo-single --rdo-fractional --bpred-rdo-signal entropy \
-  --segmentation-detail --bpred-rdo-lambda-mul 7 input.png output.webp
-```
-
-This retains adaptive packing but can lose detail, notably on night skies.
-See [measurements](encoder.md#count-only-search-and-entropy-signaling)
+The automatic photo policy changes the encoded bytes.
+See [measurements](encoder.md#automatic-photo-search)
 and the [experiment guide](quality.md#encoder-research-tools).
 
 ## Further reading

@@ -81,6 +81,25 @@ shortlist falls back to exhaustive search.
 
 ## Encoder research tools
 
+Compare the automatic default with `--variant 'legacy=--rdo-legacy'`.
+In this direction `curves.csv` reports legacy minus automatic for scores
+and legacy / automatic for ratios. To investigate a case, repeat `--scene`
+for each scene ID in one split, for example:
+
+```sh
+python scripts/benchmark_encoder.py --split training --scene commons-29390726 \
+  --scene commons-177573105 --scene commons-3603786 --edges 896 \
+  --q 25 50 75 90 --variant 'legacy=--rdo-legacy' \
+  --variant 'trial=--rdo-single --rdo-fractional --bpred-rdo-signal entropy --segmentation-detail --bpred-rdo-lambda-mul 7' \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2 --out-dir build/test-artifacts/outliers
+```
+
+Use `--split evaluation --scene elbrus-milky-way` for the fourth case.
+See [automatic photo search](encoder.md#automatic-photo-search) for the
+selection rule. Shortlist fitting pins `--rdo-legacy` because its proxy
+bounds require both passes. Use `--audit-flags=''` to audit the actual
+automatic default without fitting.
+
 Use [the research splits](images/README.md#research-splits). Keep separate
 output directories for each run. `--reference-methods 0 2 4 6` adds three
 speed/quality references to method 4. In `curves.csv`,

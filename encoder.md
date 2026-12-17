@@ -8,6 +8,73 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## Automatic photo search
+
+2026-12-17, Windows ARM64, same toolchain as below. **Promoted for a
+subset of inputs.** Against revision `4073a89` (`1906eb38c268`), the new
+unflagged `bpred-rdo` uses one pass with adaptive packing, fractional costs,
+entropy signaling, lambda multiplier 7 and UV AC selection scale 100 when
+quality is positive, area is at least 512 squared and mean Y is at least
+64 on the encoder's limited-range plane. No scene IDs enter the decision.
+`--rdo-legacy` pins the previous two-pass settings. Manual tuning also
+starts there. These are CLI choices, not changes to VP8 decoding.
+
+**Cause and mitigation.** The earlier `lighter` experiment still biased
+UV AC coefficient selection to 130% of the signaled step. At 896, removing
+segmentation alone improved Butteraugli on three outliers, but not enough
+on the galaxy pair. Restoring normal chroma selection with fixed segmentation
+gave the daylight scene -1.482 instead of +0.140, yet the galaxy pair still
+lost 0.284. Reinstating the second pass alone helped Elbrus at 896 but
+still lost 0.132 at 1920. Keep the original search for dark images rather
+than relying on any one of these changes. Small images also retain it:
+two 320px training images and the Baya Weaver still missed the Butteraugli
+gate with normal chroma selection. Local runs: `loss-train`, `loss-elbrus`,
+`loss-sky`, `loss-uv-{train,val,tune,small}` in `build/test-artifacts/`.
+
+| Original 896 outlier | Earlier trial Butteraugli delta | New default delta |
+|---|---:|---:|
+| Dalian, commons-29390726 | +0.140 | -1.577 |
+| commons-177573105 | +0.070 | 0 (same bytes) |
+| Galaxy pair, commons-3603786 | +0.208 | 0 (same bytes) |
+| Elbrus Milky Way | +0.160 | 0 (same bytes) |
+
+Automatic chroma-aware segmentation uses a maximum symmetric delta of
+`clamp(floor(qindex / 4) - 1, 0, 4)`, still limited by the available
+quantizer range. Explicit segmentation retains the original maximum four.
+At q95 the worst size ratio on six validation originals fell from 1.780
+with a fixed delta to 1.034 (`loss-limits`, `photo-dense`).
+
+**Results.** `photo-{training,tuning,evaluation,validation,holdout}` used
+q25/50/75/90. All 62 scene/size comparisons had overlapping curves and
+passed the existing per-image matched-size limits. Scores below are median
+changes at matched bytes; bytes and elapsed time match SSIMULACRA2. Ratios
+are inverted per image before taking medians because the benchmark labels
+the candidate `ours` and the saved baseline `previous`.
+
+| Grid | Bytes | SSIMULACRA2 | Butteraugli | RGB PSNR | Time ratio |
+|---|---:|---:|---:|---:|---:|
+| All 45 at 896 | -13.32% | +3.35 | -0.445 | +0.67 dB | not pooled |
+| Validation 896 (6) | -16.43% | +3.53 | -0.242 | +0.77 dB | 0.722 |
+| Previously used holdout 896 (5) | -13.21% | +3.47 | -0.535 | +0.67 dB | 0.678 |
+| Previously used holdout 1920 (5) | -14.21% | +3.59 | -0.385 | +0.51 dB | 0.740 |
+
+Validation and holdout used three timed runs; the other splits were
+single-run quality checks. At 896, 39 scenes changed and six kept identical
+bytes. Fourteen of 135 fixed budgets were unreachable. The gains are
+curve averages, not guarantees at every q: e.g. at fixed q75 median bytes
+fell 6.7%, but worst Butteraugli increased 0.56. At q90 the largest file
+increase was 9.3%. The splits have been consulted previously and are not
+an independent generalization claim. More small, dark and non-photo data
+remain useful.
+
+`photo-dense` and `photo-portrait` checked q10/25/40/50/60/70/75/80/85/90/95/100.
+The Dalian case improved Butteraugli by 1.56 and 1.62 at 896 and 1920,
+respectively. All six validation curves also passed. The final build
+(`f6eeaaf860a0`) and `--rdo-legacy` reproduced all 496 local grid hashes
+after the last CLI edits. Windows Commons smoke and the Linux x86-64
+freestanding cross-link passed; native Linux performance remains untested.
+See [reproduction instructions](quality.md#encoder-research-tools).
+
 ## Count-only search and entropy signaling
 
 2026-12-17 follow-up to R04/R06-R09/R11-R13, same Windows ARM64 host

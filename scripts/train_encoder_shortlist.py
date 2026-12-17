@@ -101,7 +101,7 @@ def expansion(rows, threshold):
             "p99_regret": sorted(losses)[99 * len(rows) // 100], "max_regret": max(losses)}
 
 
-def collect(encoder, split, corpus_dir, edges, qualities, timeout, work, flags=()):
+def collect(encoder, split, corpus_dir, edges, qualities, timeout, work, flags=("--rdo-legacy",)):
     records, raw = {}, []
     out = work / "last.webp"
     expected = ["pass", "mb", "block", "qindex",

@@ -32,7 +32,8 @@ Important note up front: a practical encoder will not be bit-identical to libweb
   alpha. The decoder expands grayscale to RGB and takes the high byte of
   16-bit samples; the encoder ignores alpha.
 - Output: simple lossy WebP (`RIFF`/`WEBP` + one `VP8 ` chunk), with one
-  key frame and 1, 2, 4, or 8 token partitions. Segmentation is opt-in in `bpred-rdo`.
+  key frame and 1, 2, 4, or 8 token partitions. The default `bpred-rdo`
+  can select chroma-aware segmentation automatically.
 - Implemented modes: `dc`, `i16`, `bpred`, and the default `bpred-rdo`.
   Adaptive coefficient probabilities are enabled by default in the
   B_PRED modes. Loopfilter selection defaults to automatic for `bpred-rdo` and
@@ -75,7 +76,8 @@ Current CLI:
 - `--profile` emits stage timings and sampled macroblock timings as CSV
   on stderr.
 - `--bpred-rdo-signal entropy` estimates 4×4 mode signaling from the
-  actual above and left VP8 modes. The default remains `proxy`.
+  actual above and left VP8 modes. [Automatic photo search][photo] uses
+  entropy; `--rdo-legacy` restores two passes and proxy signaling.
 - `--loopfilter-auto` selects a deblocking level from reconstructed edges
   and is the `bpred-rdo` default. `--loopfilter` forces the fixed qindex
   mapping, and `--no-loopfilter` disables deblocking.
@@ -109,7 +111,7 @@ remain future work; these experiments add no decoder or runtime dependency.
 
 | # | Milestone | Status | Primary module |
 |---:|---|---|---|
-| 11 | Safe default segmentation | Opt-in implemented; default selection open | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
+| 11 | Safe default segmentation | [Automatic selection promoted; dark and small inputs excluded][photo] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
 | 13 | `VP8X` + metadata chunks | Not started | `src/encoder/enc_riff.c` |
 | 14 | Alpha (`ALPH`) | Not started | (new module) |
 | 15 | Lossless (`VP8L`) | Not started | (new module) |
@@ -120,18 +122,19 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R02 | Profile native encoder and libwebp costs | [ARM64 measured; Linux counters open][research] | `scripts/benchmark_encoder.py`, `src/encoder_main.c` |
 | R03 | Compare VP8 bitstream decisions spatially | [Implemented and measured][research] | `src/decoder/`, `scripts/compare_encoder_maps.py` |
 | R04 | Measure rate prediction errors and decision regret | [Count-only replay verified; policy audit added][followup] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
-| R05 | Measure the value of adaptive re-analysis | [Measured; keep two passes][research] | `src/encoder/enc_recon.c` |
-| R06 | Unify rate precision and coefficient contexts | [Fractional mode costs tested on 45 scenes][followup] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R05 | Measure the value of adaptive re-analysis | [Two passes retained for fallback and legacy][photo] | `src/encoder/enc_recon.c` |
+| R06 | Unify rate precision and coefficient contexts | [Fractional and entropy costs promoted for photos][photo] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R07 | Calibrate decision-specific lambda values | [I4/UV trials; trellis fit open][research] | `src/encoder/enc_recon.c`, `scripts/` |
 | R08 | Try I16 first and terminate losing searches early | [Exact proxy and entropy bounds promoted][followup] | `src/encoder/enc_recon.c` |
-| R09 | Reduce first-pass analysis work | [Single pass plus entropy and detail opt-in][followup] | `src/encoder/enc_recon.c` |
+| R09 | Reduce first-pass analysis work | [Single pass promoted for eligible photos][photo] | `src/encoder/enc_recon.c` |
 | R10 | Evaluate perceptual texture distortion | [Haar trial opt-in][research] | `src/encoder/enc_recon.c` |
-| R11 | Improve spatial bit allocation (M11) | [Activity lambda opt-in; more features open][research] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
+| R11 | Improve spatial bit allocation (M11) | [Tapered detail segmentation promoted; activity lambda opt-in][photo] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
 | R12 | Batch and vectorize measured hot kernels | [ARM64 boundary SSE and reconstruction reuse promoted; x86 native open][followup] | `src/encoder/`, `src/arch/` |
 | R13 | Learn when extra search pays off (M28) | [Offline rule tested; speed gate missed][research] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
 
 [research]: encoder.md#r01-r13-native-arm64-experiments
 [followup]: encoder.md#count-only-search-and-entropy-signaling
+[photo]: encoder.md#automatic-photo-search
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -189,8 +192,9 @@ Tests:
 - The Commons oracle suite checks both segment IDs and quantizer deltas via
   `-dump_mb`, deterministic encoded bytes, and exact pixels against `dwebp`
   and the streaming decoder. See [encoder.md](encoder.md) for quality results.
-- Keep segmentation opt-in until a selection policy avoids meaningful
-  regressions across held-out images and metrics.
+- [Automatic photo search][photo] limits the segment delta at high quality.
+  Recheck dark scenes, thumbnails and new non-photographic inputs before
+  widening eligibility.
 
 ### M13 — Container extensions and alpha (future)
 
