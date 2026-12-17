@@ -615,6 +615,7 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "confident"))
 			tuning.filter_policy = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE | ENC_FILTER_CONFIDENT;
 		else if (!strcmp(trial, "adaptive-band")) tuning.spectral_quant = 2;
+		else if (!strcmp(trial, "content-band")) tuning.spectral_quant = 4;
 		else if (!strcmp(trial, "low-band")) tuning.spectral_quant = 3;
 		else if (!strcmp(trial, "chroma-target")) chroma_target = 1;
 		else if (!strcmp(trial, "chroma-gate") || !strcmp(trial, "chroma-step")) {
@@ -768,6 +769,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (!photo && (tuning.filter_policy & ENC_FILTER_DETAIL_TIE)) tuning.filter_policy = 0;
+	if (!photo && tuning.spectral_quant == 4) tuning.spectral_quant = 0;
 	if (photo) {
 		tuning.single_pass = 1;
 		tuning.fractional = 1;

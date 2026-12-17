@@ -59,6 +59,12 @@ three rotated repetitions after warmup. Ratios near one are noisy.
 
 - R30 narrows the spectral thresholds to 65/70/75 for directional or
   low-gradient blocks relative to the luma step, otherwise 60/70/80.
+  `--photo-trial content-band` limits this adjustment to the finer
+  (negative quantizer delta) segment of automatic photo search. It leaves
+  blocks with mixed second differences above the mean gradient unchanged.
+  Directional blocks keep the ordinary upper-band threshold (65/70/70).
+  Unsegmented and fallback images use the ordinary quantizer. See the
+  [quality and timing results](quality.md#peak-inspection-and-content-band).
   R33 instead adjusts local lambda for directional, smooth or noisy blocks.
 - R31 skips near-neutral scenes and corrections below two chroma levels.
   R32 uses `1 + floor(base AC step / 8)` instead, bypassing above six.

@@ -634,9 +634,11 @@ Use the [perceptual promotion screen](quality.md#perceptual-diagnostics-and-prom
 to separate peak-only warnings from regional damage and compare pooled
 Butteraugli with S2, CVVDP and IW-SSIM. A peak warning calls for review,
 not a veto by itself. The [matched-size follow-up](quality.md#matched-size-follow-up-for-r27-r37)
-found a regional `confident` loss on 19558290 q7 and mixed results for
-finer-only spectral protection at 49865268 q20. Inspect those regions
-before further tuning. R34/R37 still need independent switched scenes.
+and [crop inspection](quality.md#peak-inspection-and-content-band) found
+subtle filter differences but a local R34 loss at the lower petal of
+68178433 q20. Filter score reuse is byte-exact on the screen. R30
+`content-band` remains opt-in pending lower cost and review of 165214832
+q40 and 44822854 q20. R34/R37 still need independent switched scenes.
 
 ### R27 - Perceptually informed deblocking
 

@@ -213,6 +213,57 @@ intervals spanning zero, with one peak and one regional warning. Do not
 infer an incremental gain by subtracting the table rows. Keep these
 trials opt-in; the spectral variants and combination were scratch probes.
 
+### Peak inspection and content-band
+
+Replayed the six flagged 896px pairs (all twelve hashes verified).
+Compare 96x96 source/default/trial crops at 2x nearest-neighbor, centered
+on the trial peak. The columns below are changes in **mean Butteraugli
+at the same position**, not differences between independently maximized
+windows. This is visual inspection, not a blinded observer study.
+
+| Scene | Default/trial q | Trial peak x,y | 8x8 | 16x16 | 32x32 | Observation |
+|---|---|---|---:|---:|---:|---|
+| 67308662 | 20/18 | 333,419 | +.533 | -.007 | -.134 | Petal seam changes slightly; surrounding shading holds up. |
+| 68178433 | 20/19 | 120,475 | +1.972 | +.590 | +.097 | Lower orange petal tip softens into black; most convincing local loss. |
+| 68178433 | 40/40 | 449,112 | +.841 | -.014 | -.288 | Small highlight change, not a broader loss of petal detail. |
+| 67302561 | 75/73 | 673,355 | +.645 | +.367 | +.167 | Subtle change in the yellow-green vein and shading, not a missing contour. |
+| 19558290 | 7/7 | 254,320 | +.658 | +.186 | +.078 | Slightly harder steps on the snowy ridge; both are already blocky. |
+| 29390726 | 10/10 | 545,180 | +.186 | +.113 | +.014 | Minor cap edge change; color bleed is visible in both. |
+
+The first four use `directional-pair`, the last two `confident`. The
+Freesia q20 difference is local (64x64 mean -.095) but worth addressing;
+the two filter warnings alone are weak evidence of a visible preference.
+
+**Filter cost.** Cache SSE and lost detail per sampled edge for the three
+possible tap choices. This does not change the candidate set, sample or
+policy. All 1,026 baseline and confident hashes matched at q6/7/10/15/20/
+40/60/75/90 on the same 57 inputs. ARM64 median profiled auto-filter time
+on 14 validation/confirm photos q6/15/20 fell from .583 to .470 ms
+(default) and 1.333 to .521 ms (confident). In separate unprofiled runs
+(four rotated warm repeats, 168 pairs), confident vs same-build default
+went from +.75% cycles to +.14%, +1.00% wall to +.09%, unchanged peak
+working set. New vs old default was +.28% cycles and +.32% wall; do not
+infer an end-to-end speedup from the stage timing.
+
+**R30 `content-band`.** Existing 896px q20/40/60/75/90 grid. An initial
+smooth-block bypass with low-band-only protection for edges and texture
+had four matched regional warnings. Restricting edits to the finer segment
+and bypassing high mixed gradients instead gave these results:
+
+| Splits | Changed scenes | Curve S2 / BA 3-norm | Actual matches | Matched S2 / BA 3-norm | Peak / regional warnings |
+|---|---:|---:|---:|---:|---:|
+| validation + confirm | 14/14 | +.139 / -.00793 | 43/70 | +.231 / -.01261 | 1 / 0 |
+| evaluation + holdout + fog | 11/12 | +.200 / -.00988 | 35/55 | +.261 / -.01408 | 1 / 0 |
+
+Both curve metrics' scene-bootstrap intervals exclude zero on each screen.
+At 49865268 q20 worst 8x8 went from +.447 for adaptive to -.013 for
+content vs default, but peak still rose .350 and 3-norm .0206. Inspect
+44822854 q20 and 165214832 q40 (+.580 peak, +.0601 pooled) before
+promotion. Adaptive had no matched warnings on the second screen but
+only 32/60 matches. Three rotated warm repeats on validation/confirm
+q20/40/75 gave median cycle ratios 1.055 content, 1.073 adaptive vs
+default. Keep both opt-in.
+
 ### Reading rate and timing reports
 
 `ours-envelope` selects across our tested flags and quality values. Its

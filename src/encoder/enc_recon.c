@@ -2372,8 +2372,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	}
 	if (hints && (satd_prune_k == 0 || satd_prune_k > 6)) satd_prune_k = 6;
 	const int fractional = tuning && tuning->fractional;
-	const int y_quant_mode = tuning && tuning->spectral_quant ?
-	    (tuning->spectral_quant == 3 ? 3 : 2) : quant_mode;
+	const int spectral = tuning ? tuning->spectral_quant : 0;
 	const int contexts = tuning && tuning->contexts;
 	const int tracing = tuning && tuning->trace_modes;
 	EncTokenEdge top[1024]; // VP8's maximum coded width is 16383.
@@ -2649,15 +2648,27 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			sample_stage = enc_profile_start(sample != NULL);
 
 			uint32_t lambda_y = base_lambda;
+			const int protected_edge = segmentation && segmentation->dq[segment] < 0;
+			const int band = spectral == 4 && !protected_edge ? 0 : spectral;
+			int y_quant_mode = band ? (band == 3 ? 3 : 2) : quant_mode;
 			uint32_t y_deadzone = y_quant_mode >= 2 ? 10 : ac_deadzone_pct;
 			int weight = tuning && tuning->frequency == 4 ? 16 : 4;
-			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit || tuning->spectral_quant >= 2)) {
+			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit || band >= 2)) {
 				const EncPhotoFeatures f = enc_photo_features(yuv, x0, y0);
 				const unsigned mask = f.activity * 256u / (256u + f.direction + f.chroma);
 				const unsigned scale = 64 * mask / (mask + 64);
 				weight = 8 - (int)(scale / 9);
-				if (tuning->spectral_quant >= 2)
+				if (band >= 2)
 					y_deadzone = f.direction >= 96 || f.gradient * 4 < (unsigned)qf.y1_ac ? 5 : 10;
+				if (band == 4) {
+					// Limit spectral edits to the finer segment; preserve sharp upper bands.
+					if (f.high > f.gradient) {
+						y_quant_mode = quant_mode;
+						y_deadzone = ac_deadzone_pct;
+					} else if (f.direction >= 96) {
+						y_quant_mode = 3;
+					}
+				}
 				if (tuning->local_lambda) {
 					unsigned factor = 224 + scale;
 					if (tuning->local_lambda == 2) {
@@ -2674,7 +2685,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			}
 			const uint32_t lambda_i4 = tuning && tuning->step_lambda ?
 			    rdo_lambda_from_qindex((uint8_t)((qf.y1_dc + qf.y1_ac) / 2), lambda_mul, lambda_div) : lambda_y;
-			const int protected_edge = segmentation && segmentation->dq[segment] < 0;
 			const unsigned lookahead = tuning && (!tuning->edge_pair || protected_edge) ? tuning->lookahead_width : 0;
 			uint8_t* u = recon.u + (size_t)uy0 * recon.uv_stride + ux0;
 			uint8_t* v = recon.v + (size_t)uy0 * recon.uv_stride + ux0;

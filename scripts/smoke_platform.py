@@ -172,13 +172,18 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
     require(encode(photo, "--photo-trial", "fitted-pair") in
             (encode(photo, "--photo-trial", "adaptive-band"), encode(photo, "--photo-trial", "close-pair")),
             "fitted policy did not reproduce either branch")
+    content = ("--photo-trial", "content-band")
+    require(encode(photo, *content) not in (default, encode(photo, "--photo-trial", "adaptive-band")),
+            "content-band did not distinguish protected blocks on the weaver")
+    require(encode(photo, "--q", "95", *content) == encode(photo, "--q", "95"),
+            "content-band edited an unsegmented photo")
     directional = ("directional-balanced", "directional-edges", "directional-peak",
                    "directional-pair", "directional-tight", "directional-retain",
                    "directional-rgb", "directional-boundary")
     for trial in directional:
         require(encode(photo, "--photo-trial", trial) == default,
                 f"{trial} leaked into ordinary photo search")
-    for trial in ("directional", *directional, "confident", "smooth-map"):
+    for trial in ("directional", *directional, "confident", "smooth-map", "content-band"):
         require(encode(small, "--photo-trial", trial) == encode(small),
                 f"{trial} changed small-image fallback")
     levels = []
@@ -347,7 +352,8 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
                  ("--photo-trial", "chroma2"), ("--photo-trial", "expand"),
                  ("--photo-trial", "joint"), ("--photo-trial", "y2"),
                  ("--photo-trial", "perceptual"), ("--photo-trial", "strong"),
-                 ("--photo-trial", "adaptive-band"), ("--photo-trial", "chroma-gate"),
+                 ("--photo-trial", "adaptive-band"), ("--photo-trial", "content-band"),
+                 ("--photo-trial", "chroma-gate"),
                  ("--photo-trial", "low-band"), ("--photo-trial", "chroma-target"),
                  ("--photo-trial", "chroma-step"), ("--photo-trial", "allocation"),
                  ("--photo-trial", "uv-discount"), ("--photo-trial", "tail"),

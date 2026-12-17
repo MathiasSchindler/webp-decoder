@@ -85,20 +85,33 @@ static void score_edge(const uint8_t* source, int source_step, const uint8_t* re
 		original[4 + k] = source[k * source_step];
 		before[4 + k] = recon[k * recon_step];
 	}
+	// Level only selects bypass, normal filtering or high-edge-variance filtering.
+	// For this edge all trials selecting the same taps produce identical pixels.
+	uint32_t error[3], detail[3];
+	unsigned scored = 0;
 	for (int i = 0; i < FILTER_TRIAL_COUNT; i++) {
 		const int level = trials[i].level;
+		const int edge_limit = mb_edge ? level + 2 : level;
+		int taps = 0;
+		if (level && vp8_lf_normal_threshold(before + 4, 1, edge_limit, level))
+			taps = 1 + vp8_lf_high_edge_variance(before + 4, 1, hev_threshold(level));
+		if (scored & (1u << taps)) {
+			trials[i].error += error[taps];
+			trials[i].lost_detail += detail[taps];
+			continue;
+		}
 		uint8_t sample[8];
 		memcpy(sample, before, sizeof(sample));
 		uint8_t* q = sample + 4;
-		const int edge_limit = mb_edge ? level + 2 : level;
-		if (level && vp8_lf_normal_threshold(q, 1, edge_limit, level)) {
-			const int hev = vp8_lf_high_edge_variance(q, 1, hev_threshold(level));
+		if (taps) {
+			const int hev = taps == 2;
 			if (mb_edge && !hev) vp8_lf_filter_mb_edge(q, 1);
 			else vp8_lf_filter_common(q, 1, hev);
 		}
+		uint32_t sse = 0, lost = 0;
 		for (int k = 1; k < 7; k++) {
 			const int diff = (int)sample[k] - (int)original[k];
-			trials[i].error += (uint32_t)(diff * diff);
+			sse += (uint32_t)(diff * diff);
 		}
 		if (policy & (ENC_FILTER_GRADIENT | ENC_FILTER_DETAIL_TIE)) {
 			// Penalize lost detail, not the removal of an artificial block step.
@@ -106,9 +119,14 @@ static void score_edge(const uint8_t* source, int source_step, const uint8_t* re
 				const int src = original[k] - original[k - 1];
 				const int dst = sample[k] - sample[k - 1];
 				const int loss = (src < 0 ? -src : src) - (dst < 0 ? -dst : dst);
-				if (loss > 0) trials[i].lost_detail += (uint32_t)(loss * loss);
+				if (loss > 0) lost += (uint32_t)(loss * loss);
 			}
 		}
+		scored |= 1u << taps;
+		error[taps] = sse;
+		detail[taps] = lost;
+		trials[i].error += sse;
+		trials[i].lost_detail += lost;
 	}
 }
 
