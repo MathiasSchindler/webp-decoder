@@ -8,6 +8,82 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## Count-only search and entropy signaling
+
+2026-12-17 follow-up to R04/R06-R09/R11-R13, same Windows ARM64 host
+and tools as below. Starting revision `7d8f3e97`, encoder SHA-256 prefix
+`f361af6b5090`; final `c166e57fb5c9` (the standard rebuild `1906eb38c268`
+differs only in the PE timestamp). [Reproduction](quality.md#encoder-research-tools).
+Local reports below are under `build/test-artifacts/`.
+
+**Default: same bytes, less work.** Counting normalization shifts and the
+outgoing arithmetic range replaces temporary writes in coefficient trials.
+The counter and writer traverse the same token paths. The legacy flushed
+cost counts the first byte after 24 shifts, then one per eight, plus four
+finish bytes. Reuse clamped source blocks and winning reconstruction errors,
+refreshing distortion after trellis changes. NEON now handles weighted
+boundary error as well as ordinary SSE. The portable implementation remains.
+
+- `next-count.csv`: six development scenes at 896, q25/65/90, five rotating
+  runs. Reconstruction changes alone took 0.989 times baseline; adding the
+  counter took 0.781. The small first gain overlaps timing noise.
+- `next-default.csv`: six validation scenes at 896, q25/50/75/90, warmup
+  then five paired runs. Final/default time ratio 0.828 (interquartile
+  range 0.766-0.902), cycles 0.823, peak working set 14.77 vs 14.79 MB.
+  Time ratios by ascending quality: 0.881/0.839/0.778/0.800. The executable
+  shrank from 178,688 to 176,128 bytes. In separate validation profiles
+  before the entropy cutoff, mean analysis fell from 150.4 to 114.3 ms;
+  the two passes still cost 56.8 and 55.6 ms.
+- All 48 validation and 40 larger-set default hashes matched the previous
+  build. The 12,544 sampled training/validation trace rows matched the
+  earlier exhaustive trace byte for byte. Another 180 three-way comparisons
+  covered q0/35/100 and ten configurations including trellis, lookahead,
+  partitioned replay and segmentation. The intentionally changed fractional
+  entropy combination used the pre-counter build as its control. Windows
+  Commons smoke and Linux x86-64 freestanding cross-link passed; no Linux
+  runtime or hardware-counter result.
+
+**Opt-in: single pass, fractional rates, entropy signaling, detail
+segmentation and lambda multiplier 7** (`lighter` in the validation and
+larger reports). This changes decisions. Previously I16 and UV mode costs
+could round to a whole proxy unit even with fractional coefficient rates.
+The entropy search now skips a candidate before transforming it if its
+mode charge cannot beat the incumbent. In `next-bound.csv`, all 48 outputs
+matched the unpruned policy and median paired elapsed time was 0.947 times
+unpruned (144 pairs, interquartile range 0.894-1.038). In `next-audit`,
+39.0% of training and 50.0% of validation modes met the bound. Pass-one
+validation replay ranking losses were 1.65% vs 8.09% for default, but
+the policies visit different states and have different mode charges.
+
+`next-tuning` screened seven combinations. Entropy signaling plus detail at
+lambda 10 saved 9.99% median bytes vs 1.53% for single/fractional alone.
+The following results use q25/50/75/90, interpolated only over shared
+intervals. Rate and time match SSIMULACRA2; scores match bytes.
+
+| Set | Median bytes | SSIMULACRA2 | Worst Butteraugli change | Time ratio |
+|---|---:|---:|---:|---:|
+| Validation 320 (6) | -13.11% | +3.05 | +0.091 | 0.820 |
+| Validation 896 (6) | -13.87% | +3.34 | -0.095 | 0.806 |
+| Previously used holdout 896 (5) | -10.58% | +3.23 | -0.208 | 0.747 |
+| Previously used holdout 1920 (5) | -12.47% | +3.69 | -0.010 | 0.742 |
+
+`next-validation` predates the exact entropy cutoff; `next-large` includes
+it. Both used three runs. Pooling their 896 rows with `next-training` (one
+run), `next-chalk` and `next-evaluation` (two runs, quality only) covers all
+45 originals once. All 45 improved SSIMULACRA2 at matched size (median
++3.17), and median rate fell 13.34%. All score intervals overlapped by at
+least 17 points. Of 135 fixed budgets, 13 were unreachable on this grid.
+With the trial as the direct comparator, method 4 used 2.41% more median
+bytes at matched SSIMULACRA2, but gained 0.39 dB median PSNR at matched
+size. This pooled set includes tuning data; it is not an independent test.
+
+**Do not enable by size alone.** Four 896 scenes exceeded the +0.02
+Butteraugli limit, including a daylight people scene and two astronomy
+images. Elbrus also lost 0.048 dB PSNR. At 1920 Elbrus and Hong Kong
+regressed on Butteraugli. A simple brightness cutoff would miss the
+daylight case. New independent categories and targeted analysis of those
+outliers are needed before selecting a default.
+
 ## R01-R13 native ARM64 experiments
 
 2026-12-17, Windows ARM64, Snapdragon X1E80100, Clang 23.1.7 with LTO.

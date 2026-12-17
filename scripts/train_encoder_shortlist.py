@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 
@@ -45,9 +46,16 @@ def summarize(traces, gap):
 
 def audit_rates(rows):
     errors, regrets = [], []
+    skipped = 0
     for row in rows:
         replay = []
+        best = None
         for i in range(10):
+            signal = row["lambda"] * row[f"signal{i}"] // 2048
+            if best is not None and row["lambda"] < (1 << 19) and signal >= best:
+                require(row[f"cost{i}"] >= best, "signal bound discarded a better candidate")
+                skipped += 1
+            best = row[f"cost{i}"] if best is None else min(best, row[f"cost{i}"])
             errors.append((row[f"est{i}"] - row[f"replay{i}"]) / 256)
             replay.append(row[f"sse{i}"] * 2048 + row["lambda"] * (row[f"replay{i}"] + row[f"signal{i}"]))
         winner = row["winner"]
@@ -55,6 +63,7 @@ def audit_rates(rows):
         regrets.append((replay[winner] - min(replay)) / 2048)
     absolute = sorted(map(abs, errors))
     return {"blocks": len(rows), "bias_bits": sum(errors) / len(errors),
+            "signal_bound_fraction": skipped / len(errors),
             "mae_bits": sum(map(abs, errors)) / len(errors),
             "p95_abs_bits": absolute[95 * len(absolute) // 100],
             "ranking_loss_fraction": sum(r > 0 for r in regrets) / len(rows),
@@ -92,7 +101,7 @@ def expansion(rows, threshold):
             "p99_regret": sorted(losses)[99 * len(rows) // 100], "max_regret": max(losses)}
 
 
-def collect(encoder, split, corpus_dir, edges, qualities, timeout, work):
+def collect(encoder, split, corpus_dir, edges, qualities, timeout, work, flags=()):
     records, raw = {}, []
     out = work / "last.webp"
     expected = ["pass", "mb", "block", "qindex",
@@ -101,7 +110,7 @@ def collect(encoder, split, corpus_dir, edges, qualities, timeout, work):
     for photo, image in inputs(split, corpus_dir, edges):
         takes = records.setdefault(image["scene"], [])
         for q in qualities:
-            result = run([encoder, "--q", str(q), "--rdo-trace", photo, out], timeout)
+            result = run([encoder, *flags, "--q", str(q), "--rdo-trace", photo, out], timeout)
             reader = csv.reader(io.StringIO(result.stderr.decode("ascii")), strict=True)
             require(next(reader, None) == expected, f"{photo}: invalid RDO trace header")
             for row in reader:
@@ -119,6 +128,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     default = ROOT / "build" / ("windows-arm64/encoder.exe" if os.name == "nt" else "encoder")
     parser.add_argument("--encoder", default=default)
+    parser.add_argument("--audit-flags", help="audit a search policy without fitting the proxy-mode shortlist")
     parser.add_argument("--tuning-dir", type=Path)
     parser.add_argument("--evaluation-dir", type=Path)
     parser.add_argument("--training-split", choices=("tuning", "training"), default="tuning")
@@ -136,6 +146,26 @@ def main():
         require(len(set(args.edges)) == len(args.edges), "edge values must be distinct")
         encoder = executable(args.encoder)
         with tempfile.TemporaryDirectory(prefix="webp-shortlist-") as work:
+            if args.audit_flags is not None:
+                flags = shlex.split(args.audit_flags)
+                require("--q" not in flags, "use --q separately")
+                rows = []
+                scenes = set()
+                for split, corpus in ((args.training_split, args.tuning_dir),
+                                      (args.validation_split, args.evaluation_dir)):
+                    records, samples = collect(encoder, split, corpus, args.edges, args.q, args.timeout, Path(work), flags)
+                    require(scenes.isdisjoint(records), "training and validation scenes overlap")
+                    scenes.update(records)
+                    rows.extend(samples)
+                args.out_dir.mkdir(parents=True)
+                write_csv(args.out_dir / "trace.csv", rows)
+                write_csv(args.out_dir / "audit.csv", list(audit_groups(rows)))
+                report = {"encoder_sha256": sha256_file(Path(encoder)), "flags": flags}
+                for split, stage in sorted({(r["split"], r["pass"]) for r in rows}):
+                    report[f"{split}-pass{stage}"] = audit_rates(
+                        [r for r in rows if r["split"] == split and r["pass"] == stage])
+                (args.out_dir / "audit.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                return
             tuning, raw_tuning = collect(encoder, args.training_split, args.tuning_dir, args.edges, args.q,
                                          args.timeout, Path(work))
             fit = [row for scene in tuning.values() for row in scene]

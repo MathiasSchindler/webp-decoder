@@ -140,7 +140,7 @@ signal model fixed and does not predict effects on later blocks.
 |---|---|
 | `--rdo-single` | Pack first-pass decisions with adapted probabilities |
 | `--rdo-fast-first` | Use a two-mode SATD shortlist above the high-quality fallback and proxy rates in pass one |
-| `--rdo-fractional` | Keep sub-byte coefficient costs and avoid dry-run flush rounding |
+| `--rdo-fractional` | Keep sub-byte coefficient costs and avoid dry-run flush rounding; with entropy signaling also retain fractional I16, B_PRED and UV mode costs |
 | `--rdo-contexts` | Use incoming coefficient activity for Y2, luma and chroma |
 | `--rdo-step-lambda` | Derive local I4 and UV lambda from quantization steps; retain common final comparison |
 | `--rdo-early-i16` | Stop losing B_PRED branches using accumulated distortion and signaling only |
@@ -151,6 +151,28 @@ signal model fixed and does not predict effects on later blocks.
 Run these without trellis, lookahead, reuse or SATD shortlist flags. Pass
 policies are mutually exclusive and require adaptive probabilities. The
 new cost trials bound the lambda multiplier/divisor ratio to 16.
+
+To repeat the [combined policy trial](encoder.md#count-only-search-and-entropy-signaling),
+save the previous encoder before rebuilding. Use fresh output paths per split.
+
+```sh
+policy='--rdo-single --rdo-fractional --bpred-rdo-signal entropy --segmentation-detail --bpred-rdo-lambda-mul 7'
+python scripts/benchmark_encoder_exact.py --baseline PATH_TO_OLD_ENCODER \
+  --variant 'final=PATH_TO_NEW_ENCODER' --split validation --edges 896 \
+  --q 25 50 75 90 --runs 5 --timeout 25 --out build/test-artifacts/next-default.csv
+python scripts/benchmark_encoder.py --split validation --edges 320 896 --q 25 50 75 90 \
+  --variant "lighter=$policy" --baseline-encoder PATH_TO_OLD_ENCODER --runs 3 --profile \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2 --out-dir build/test-artifacts/next-validation
+python scripts/train_encoder_shortlist.py --training-split training --validation-split validation \
+  --edges 320 --q 25 50 75 90 --audit-flags="$policy" --out-dir build/test-artifacts/next-audit
+```
+
+The exact runner accepts `--flags="$policy"` to apply identical settings to
+both binaries, e.g. to isolate the entropy bound. It records executable
+hashes and flags per row. The trainer's `--audit-flags` skips proxy-specific
+shortlist fitting and reports only observed passes. Its `signal_bound_fraction`
+is the fraction of all ten modes whose signal alone cannot beat a preceding
+mode in natural order. It is not a time saving or a measured skip count.
 
 ### December 2026 pilot at 896 pixels
 

@@ -74,7 +74,7 @@ void enc_bool_free(EncBoolEncoder* e) {
 void enc_bool_put(EncBoolEncoder* e, uint8_t prob, int bit) {
 	if (!e || e->error) return;
 	// RFC 6386 Section 7.3 encoder.
-	uint32_t split = 1u + (((e->range - 1u) * (uint32_t)prob) >> 8);
+	uint32_t split = enc_bool_split(e->range, prob);
 	if (bit) {
 		e->bottom += split;
 		e->range -= split;

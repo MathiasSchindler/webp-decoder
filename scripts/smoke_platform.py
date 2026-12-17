@@ -257,6 +257,16 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
     reference = b.read_bytes()
     run(encoder, "--rdo-trace", *flags, png, b)
     require(b.read_bytes() == reference, "partitioned RDO replay changed WebP bytes")
+    entropy = ("--rdo-single", "--rdo-fractional", "--bpred-rdo-signal", "entropy",
+               "--segmentation-detail", "--bpred-rdo-lambda-mul", "7")
+    for partitions in ("1", "2", "4", "8"):
+        opts = (*entropy, "--partitions", partitions, "--mb-skip")
+        run(encoder, *opts, png, b)
+        reference = b.read_bytes()
+        run(encoder, *opts, "--rdo-trace", png, b)
+        require(reference == b.read_bytes(), f"{partitions}: entropy pruning changed trace output")
+        compare_oracle(b, width, height, decoder, dwebp, scratch / "trial.ppm", scratch / "trial-ref.ppm",
+                       source=png)
     for q in ("0", "100"):
         run(encoder, "--q", q, "--rdo-step-lambda", "--rdo-trace", *flags, png, b)
         compare_oracle(b, width, height, decoder, dwebp, scratch / "trial.ppm", scratch / "trial-ref.ppm",

@@ -111,11 +111,20 @@ alternatives include `--chroma-sharp` for 4:2:0 pre-emphasis,
 by default. Use `--profile` to report encoder stage timings as CSV on
 stderr without changing the WebP output.
 
-The default search evaluates I16 first and skips 4x4 candidates that cannot
-win on signaling cost alone. These are byte-preserving changes. For a faster
-**non-exact** alternative, try `--rdo-single --rdo-fractional`. It retains
-adaptive token packing, but some scenes lose quality. See the
-[experiment guide](quality.md#encoder-research-tools) for the other trials.
+The default search evaluates I16 first, skips 4x4 candidates that cannot
+win on signaling cost alone and counts arithmetic shifts instead of writing
+temporary token bytes. These optimizations preserve the encoded bytes.
+For a faster **non-exact** alternative with better compression on the
+Commons photo set, try:
+
+```sh
+build/encoder --rdo-single --rdo-fractional --bpred-rdo-signal entropy \
+  --segmentation-detail --bpred-rdo-lambda-mul 7 input.png output.webp
+```
+
+This retains adaptive packing but can lose detail, notably on night skies.
+See [measurements](encoder.md#count-only-search-and-entropy-signaling)
+and the [experiment guide](quality.md#encoder-research-tools).
 
 ## Further reading
 

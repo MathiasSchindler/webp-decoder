@@ -119,18 +119,19 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R01 | Expand Commons coverage and reserve a fresh holdout | [45 originals; more categories needed][research] | `images/`, `scripts/prepare_commons_corpus.py` |
 | R02 | Profile native encoder and libwebp costs | [ARM64 measured; Linux counters open][research] | `scripts/benchmark_encoder.py`, `src/encoder_main.c` |
 | R03 | Compare VP8 bitstream decisions spatially | [Implemented and measured][research] | `src/decoder/`, `scripts/compare_encoder_maps.py` |
-| R04 | Measure rate prediction errors and decision regret | [Coefficient replay verified][research] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R04 | Measure rate prediction errors and decision regret | [Count-only replay verified; policy audit added][followup] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R05 | Measure the value of adaptive re-analysis | [Measured; keep two passes][research] | `src/encoder/enc_recon.c` |
-| R06 | Unify rate precision and coefficient contexts | [Opt-in; outliers remain][research] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
+| R06 | Unify rate precision and coefficient contexts | [Fractional mode costs tested on 45 scenes][followup] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R07 | Calibrate decision-specific lambda values | [I4/UV trials; trellis fit open][research] | `src/encoder/enc_recon.c`, `scripts/` |
-| R08 | Try I16 first and terminate losing searches early | [Exact signal bound promoted; branch cutoff opt-in][research] | `src/encoder/enc_recon.c` |
-| R09 | Reduce first-pass analysis work | [Single and cheap passes opt-in][research] | `src/encoder/enc_recon.c` |
+| R08 | Try I16 first and terminate losing searches early | [Exact proxy and entropy bounds promoted][followup] | `src/encoder/enc_recon.c` |
+| R09 | Reduce first-pass analysis work | [Single pass plus entropy and detail opt-in][followup] | `src/encoder/enc_recon.c` |
 | R10 | Evaluate perceptual texture distortion | [Haar trial opt-in][research] | `src/encoder/enc_recon.c` |
 | R11 | Improve spatial bit allocation (M11) | [Activity lambda opt-in; more features open][research] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
-| R12 | Batch and vectorize measured hot kernels | [ARM64 SSE promoted; x86 native work open][research] | `src/encoder/`, `src/arch/` |
+| R12 | Batch and vectorize measured hot kernels | [ARM64 boundary SSE and reconstruction reuse promoted; x86 native open][followup] | `src/encoder/`, `src/arch/` |
 | R13 | Learn when extra search pays off (M28) | [Offline rule tested; speed gate missed][research] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
 
 [research]: encoder.md#r01-r13-native-arm64-experiments
+[followup]: encoder.md#count-only-search-and-entropy-signaling
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel

@@ -24,6 +24,10 @@ void enc_bool_init_bounded(EncBoolEncoder* e, uint8_t* buffer, size_t capacity);
 void enc_bool_free(EncBoolEncoder* e);
 
 /* Encodes a single boolean with probability prob/256 of being 0. */
+static inline uint32_t enc_bool_split(uint32_t range, uint8_t prob) {
+	return 1u + (((range - 1u) * prob) >> 8);
+}
+
 void enc_bool_put(EncBoolEncoder* e, uint8_t prob, int bit);
 
 /* Writes bits high-to-low order using prob=128 (matches decoder literal). */

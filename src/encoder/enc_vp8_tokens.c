@@ -229,12 +229,29 @@ static void enc_treed_write(EncBoolEncoder* e, const int8_t* tree, const uint8_t
 	}
 }
 
-static void enc_write_extra(EncBoolEncoder* e, const uint8_t* probs, uint32_t extra) {
+typedef struct {
+	uint32_t range, shifts;
+} TokenCounter;
+
+static inline void token_put(EncBoolEncoder* e, TokenCounter* counter, uint8_t prob, int bit) {
+	if (!counter) {
+		enc_bool_put(e, prob, bit);
+		return;
+	}
+	// Carry propagation changes byte values, never the interval width or length.
+	const uint32_t split = enc_bool_split(counter->range, prob);
+	const uint32_t width = bit ? counter->range - split : split;
+	const unsigned shift = (unsigned)__builtin_clz(width) - 24u;
+	counter->range = width << shift;
+	counter->shifts += shift;
+}
+
+static void enc_write_extra(EncBoolEncoder* e, TokenCounter* counter, const uint8_t* probs, uint32_t extra) {
 	int bits = 0;
 	for (const uint8_t* p = probs; *p; ++p) bits++;
 	for (int i = bits - 1; i >= 0; --i) {
 		int bit = (int)((extra >> (uint32_t)i) & 1u);
-		enc_bool_put(e, probs[bits - 1 - i], bit);
+		token_put(e, counter, probs[bits - 1 - i], bit);
 	}
 }
 
@@ -663,15 +680,16 @@ static dct_token token_for_abs(int abs_value, uint32_t* out_extra, const uint8_t
 	return dct_cat6;
 }
 
-static void enc_write_coeff_token(EncBoolEncoder* e, const uint8_t probs[num_dct_tokens - 1], int prev_token_was_zero, int token) {
+static void enc_write_coeff_token(EncBoolEncoder* e, TokenCounter* counter, const uint8_t probs[num_dct_tokens - 1],
+                                  int prev_token_was_zero, int token) {
 	const CoeffTokenPath path = coeff_token_paths[token];
 	for (unsigned nodes = coeff_path_nodes(path, prev_token_was_zero); nodes != 0; nodes &= nodes - 1u) {
 		const unsigned i = (unsigned)__builtin_ctz(nodes);
-		enc_bool_put(e, probs[i], (path.right >> i) & 1);
+		token_put(e, counter, probs[i], (path.right >> i) & 1);
 	}
 }
 
-static int enc_block(EncBoolEncoder* e,
+static int enc_block(EncBoolEncoder* e, TokenCounter* counter,
 				 const uint8_t coeff_probs_plane[8][3][num_dct_tokens - 1],
 				 int first_coeff,
 				 uint8_t left_has,
@@ -691,7 +709,7 @@ static int enc_block(EncBoolEncoder* e,
 	if (last_nz < 0) {
 		int band = (int)coeff_bands[first_coeff];
 		const uint8_t* probs = coeff_probs_plane[band][ctx3];
-		enc_bool_put(e, probs[0], 0);
+		token_put(e, counter, probs[0], 0);
 		return 0;
 	}
 
@@ -706,12 +724,12 @@ static int enc_block(EncBoolEncoder* e,
 		const uint8_t* extra_probs = NULL;
 		dct_token tok = token_for_abs(abs_value, &extra, &extra_probs);
 
-		enc_write_coeff_token(e, probs, prev_token_was_zero, (int)tok);
+		enc_write_coeff_token(e, counter, probs, prev_token_was_zero, (int)tok);
 		if (tok >= dct_cat1 && tok <= dct_cat6) {
-			enc_write_extra(e, extra_probs, extra);
+			enc_write_extra(e, counter, extra_probs, extra);
 		}
 		if (abs_value != 0) {
-			enc_bool_put(e, 128, v < 0);
+			token_put(e, counter, 128, v < 0);
 			current_has_coeffs = 1;
 		}
 
@@ -727,7 +745,7 @@ static int enc_block(EncBoolEncoder* e,
 		int i = last_nz + 1;
 		int band = (int)coeff_bands[i];
 		const uint8_t* probs = coeff_probs_plane[band][ctx3];
-		enc_bool_put(e, probs[0], 0);
+		token_put(e, counter, probs[0], 0);
 	}
 
 	return current_has_coeffs;
@@ -756,21 +774,17 @@ void enc_vp8_commit_edges(EncTokenEdge* left, EncTokenEdge* above, const int16_t
 	}
 }
 
-static uint32_t coder_progress_q8(const EncBoolEncoder* e, uint32_t* range) {
-	const uint32_t shifts = (uint32_t)e->size * 8u + 24u - (uint32_t)e->bit_count;
-	const uint32_t bits = shifts * 256u + cost_prob_q8(e->range) - cost_prob_q8(*range);
-	*range = e->range;
+static uint32_t coder_progress_q8(const TokenCounter* counter, uint32_t* range) {
+	const uint32_t bits = counter->shifts * 256u + cost_prob_q8(counter->range) - cost_prob_q8(*range);
+	*range = counter->range;
 	return bits;
 }
 
 uint32_t enc_vp8_replay_bpred(uint32_t* range, uint8_t left, uint8_t above, const int16_t block[16],
                              const uint8_t probs[4][8][3][11]) {
-	uint8_t scratch[16 * 32];
-	EncBoolEncoder e;
-	enc_bool_init_bounded(&e, scratch, sizeof(scratch));
-	e.range = *range;
-	enc_block(&e, probs ? probs[3] : default_coeff_probs[3], 0, left, above, block);
-	return coder_progress_q8(&e, range);
+	TokenCounter counter = {*range, 0};
+	enc_block(NULL, &counter, probs ? probs[3] : default_coeff_probs[3], 0, left, above, block);
+	return coder_progress_q8(&counter, range);
 }
 
 uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
@@ -781,17 +795,12 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 	if (!mb_coeffs) return 0;
 	const uint8_t (*coeff_probs)[8][3][num_dct_tokens - 1] = coeff_probs_override ? coeff_probs_override : default_coeff_probs;
 
-	// At most 11 token decisions, 11 extra bits and a sign per coefficient,
-	// each requiring at most eight shifts. No per-candidate heap allocation.
-	uint8_t scratch[25 * 16 * 23 + 4];
-	EncBoolEncoder e;
-	enc_bool_init_bounded(&e, scratch, sizeof(scratch));
-	if (range) e.range = *range;
+	TokenCounter counter = {range ? *range : 255u, 0};
 
 	const int has_y2 = (ymode != (int)VP8_B_PRED);
 
 	if (has_y2) {
-		(void)enc_block(&e, coeff_probs[1], 0, left ? left->y2 : 0, above ? above->y2 : 0, mb_coeffs);
+		(void)enc_block(NULL, &counter, coeff_probs[1], 0, left ? left->y2 : 0, above ? above->y2 : 0, mb_coeffs);
 	}
 
 	// Y blocks
@@ -810,7 +819,7 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 			for (int cc = 0; cc < 4; cc++) {
 				uint8_t left_has = (cc == 0) ? left_y[rr] : y_has[rr][cc - 1];
 				uint8_t above_has = (rr == 0) ? above_y[cc] : y_has[rr - 1][cc];
-				int has = enc_block(&e, coeff_probs[y_plane], first_coeff, left_has, above_has, y + (rr * 4 + cc) * 16);
+				int has = enc_block(NULL, &counter, coeff_probs[y_plane], first_coeff, left_has, above_has, y + (rr * 4 + cc) * 16);
 				y_has[rr][cc] = (uint8_t)has;
 			}
 		}
@@ -828,7 +837,7 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 			for (int cc = 0; cc < 2; cc++) {
 				uint8_t left_has = (cc == 0) ? left_u[rr] : u_has[rr][cc - 1];
 				uint8_t above_has = (rr == 0) ? above_u[cc] : u_has[rr - 1][cc];
-				int has = enc_block(&e, coeff_probs[2], /*first_coeff=*/0, left_has, above_has, u + (rr * 2 + cc) * 16);
+				int has = enc_block(NULL, &counter, coeff_probs[2], 0, left_has, above_has, u + (rr * 2 + cc) * 16);
 				u_has[rr][cc] = (uint8_t)has;
 			}
 		}
@@ -846,15 +855,16 @@ uint32_t enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(int ymode,
 			for (int cc = 0; cc < 2; cc++) {
 				uint8_t left_has = (cc == 0) ? left_v[rr] : v_has[rr][cc - 1];
 				uint8_t above_has = (rr == 0) ? above_v[cc] : v_has[rr - 1][cc];
-				int has = enc_block(&e, coeff_probs[2], /*first_coeff=*/0, left_has, above_has, v + (rr * 2 + cc) * 16);
+				int has = enc_block(NULL, &counter, coeff_probs[2], 0, left_has, above_has, v + (rr * 2 + cc) * 16);
 				v_has[rr][cc] = (uint8_t)has;
 			}
 		}
 	}
 
-	if (range) return coder_progress_q8(&e, range);
-	enc_bool_finish(&e);
-	return (uint32_t)(enc_bool_size(&e) << 11);
+	if (range) return coder_progress_q8(&counter, range);
+	// The first byte takes 24 shifts, subsequent bytes eight. Finish writes four.
+	const uint32_t bytes = counter.shifts < 24 ? 0 : (counter.shifts - 16) / 8;
+	return (bytes + 4) << 11;
 }
 
 // --- Coefficient probability adaptation (keyframes only) ---
@@ -1120,7 +1130,7 @@ static void enc_token_row(EncBoolEncoder* e, uint32_t mb_r, uint32_t mb_cols,
 		if (has_y2) {
 			uint8_t left_has = left_y2_flag;
 			uint8_t above_has = above_y2[mb_c];
-			int has = enc_block(e, coeff_probs[1], 0, left_has, above_has, mb);
+			int has = enc_block(e, NULL, coeff_probs[1], 0, left_has, above_has, mb);
 			above_y2[mb_c] = (uint8_t)has;
 			left_y2_flag = (uint8_t)has;
 		} else {
@@ -1141,7 +1151,7 @@ static void enc_token_row(EncBoolEncoder* e, uint32_t mb_r, uint32_t mb_cols,
 			for (int cc = 0; cc < 4; cc++) {
 				uint8_t left_has = (cc == 0) ? left_y[rr] : y_has[rr][cc - 1];
 				uint8_t above_has = (rr == 0) ? above_y[mb_c * 4u + (uint32_t)cc] : y_has[rr - 1][cc];
-				int has = enc_block(e, coeff_probs[y_plane], first_coeff, left_has, above_has, y + (rr * 4 + cc) * 16);
+				int has = enc_block(e, NULL, coeff_probs[y_plane], first_coeff, left_has, above_has, y + (rr * 4 + cc) * 16);
 				y_has[rr][cc] = (uint8_t)has;
 			}
 		}
@@ -1155,7 +1165,7 @@ static void enc_token_row(EncBoolEncoder* e, uint32_t mb_r, uint32_t mb_cols,
 			for (int cc = 0; cc < 2; cc++) {
 				uint8_t left_has = (cc == 0) ? left_u[rr] : u_has[rr][cc - 1];
 				uint8_t above_has = (rr == 0) ? above_u[mb_c * 2u + (uint32_t)cc] : u_has[rr - 1][cc];
-				int has = enc_block(e, coeff_probs[2], 0, left_has, above_has, u + (rr * 2 + cc) * 16);
+				int has = enc_block(e, NULL, coeff_probs[2], 0, left_has, above_has, u + (rr * 2 + cc) * 16);
 				u_has[rr][cc] = (uint8_t)has;
 			}
 		}
@@ -1169,7 +1179,7 @@ static void enc_token_row(EncBoolEncoder* e, uint32_t mb_r, uint32_t mb_cols,
 			for (int cc = 0; cc < 2; cc++) {
 				uint8_t left_has = (cc == 0) ? left_v[rr] : v_has[rr][cc - 1];
 				uint8_t above_has = (rr == 0) ? above_v[mb_c * 2u + (uint32_t)cc] : v_has[rr - 1][cc];
-				int has = enc_block(e, coeff_probs[2], 0, left_has, above_has, v + (rr * 2 + cc) * 16);
+				int has = enc_block(e, NULL, coeff_probs[2], 0, left_has, above_has, v + (rr * 2 + cc) * 16);
 				v_has[rr][cc] = (uint8_t)has;
 			}
 		}

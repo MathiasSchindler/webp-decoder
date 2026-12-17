@@ -469,14 +469,22 @@ static uint32_t sad4x4_u8(const uint8_t a[16], const uint8_t b[16]) {
 	return sad;
 }
 
-static uint32_t sse4x4_src_vs_recon(const uint8_t src4[16], const uint8_t pred4[16], const int16_t res[16]) {
 #if defined(__ARM_NEON) && !defined(ENC_SCALAR_SSE)
+static inline uint8x16_t reconstruction_error(const uint8_t src4[16], const uint8_t pred4[16],
+                                             const int16_t res[16], int shift) {
 	const uint8x16_t p = vld1q_u8(pred4);
-	const int16x8_t lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(p)));
-	const int16x8_t hi = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(p)));
+	const int16x8_t offset = vdupq_n_s16((int16_t)shift);
+	const int16x8_t lo = vaddq_s16(offset, vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(p))));
+	const int16x8_t hi = vaddq_s16(offset, vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(p))));
 	const uint8x16_t r = vcombine_u8(vqmovun_s16(vqaddq_s16(lo, vld1q_s16(res))),
 	                                vqmovun_s16(vqaddq_s16(hi, vld1q_s16(res + 8))));
-	const uint8x16_t d = vabdq_u8(r, vld1q_u8(src4));
+	return vabdq_u8(r, vld1q_u8(src4));
+}
+#endif
+
+static uint32_t sse4x4_src_vs_recon(const uint8_t src4[16], const uint8_t pred4[16], const int16_t res[16]) {
+#if defined(__ARM_NEON) && !defined(ENC_SCALAR_SSE)
+	const uint8x16_t d = reconstruction_error(src4, pred4, res, 0);
 	return vaddlvq_u16(vmull_u8(vget_low_u8(d), vget_low_u8(d))) +
 	       vaddlvq_u16(vmull_u8(vget_high_u8(d), vget_high_u8(d)));
 #else
@@ -494,6 +502,16 @@ static uint32_t sse4x4_src_vs_recon(const uint8_t src4[16], const uint8_t pred4[
 static uint32_t sse4x4_boundary_shifted(const uint8_t src4[16], const uint8_t pred4[16],
                                        const int16_t res[16], int shift) {
 	// Weight pixels that feed future predictors (right column, bottom row).
+#if defined(__ARM_NEON) && !defined(ENC_SCALAR_SSE)
+	const uint8x16_t d = reconstruction_error(src4, pred4, res, shift);
+	const uint16x8_t lo = vmull_u8(vget_low_u8(d), vget_low_u8(d));
+	const uint16x8_t hi = vmull_u8(vget_high_u8(d), vget_high_u8(d));
+	const uint16x4_t weights = {1, 1, 1, 2};
+	uint32x4_t sum = vmull_u16(vget_low_u16(lo), weights);
+	sum = vmlal_u16(sum, vget_high_u16(lo), weights);
+	sum = vmlal_u16(sum, vget_low_u16(hi), weights);
+	return vaddvq_u32(vmlal_u16(sum, vget_high_u16(hi), vadd_u16(weights, vdup_n_u16(1))));
+#else
 	uint32_t sse = 0;
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
@@ -508,6 +526,7 @@ static uint32_t sse4x4_boundary_shifted(const uint8_t src4[16], const uint8_t pr
 		}
 	}
 	return sse;
+#endif
 }
 
 static inline int magnitude_i16(int16_t value) {
@@ -633,7 +652,7 @@ typedef struct {
 } EncBpredSearch;
 
 typedef struct {
-	uint32_t cost;
+	uint32_t cost, distortion;
 	Vp8BMode mode;
 	int16_t coeff[16], res[16];
 	uint8_t pred[16], has;
@@ -664,6 +683,13 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
                            unsigned above_has, Vp8BMode mode, uint32_t cutoff, EncBpredCandidate* cand) {
 	EncProfile* sample = search->sample;
 	const uint32_t lambda = search->lambda;
+	const uint32_t signal = mode_bits ? (uint32_t)(((uint64_t)lambda * mode_bits[mode]) >> 11) :
+	                        lambda * rdo_bmode_signal_cost(mode);
+	// The incumbent wins ties. Traces use an unlimited cutoff to score every mode.
+	if (mode_bits && lambda < (1u << 19) && signal >= cutoff) {
+		if (sample) sample->skipped_modes++;
+		return 0;
+	}
 	uint64_t start = enc_profile_start(sample != NULL);
 	bpred4x4(cand->pred, a + 1, left, mode);
 	enc_vp8_ftransform4x4(src, 4, cand->pred, 4, cand->coeff);
@@ -680,8 +706,7 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 	ENC_PROFILE_ADD(sample, sample_dc_ns, start);
 	uint32_t sse = sse4x4_src_vs_recon(src, cand->pred, cand->res);
 	if (search->texture) sse += texture_error(src, cand->pred, cand->res) * search->texture / 16;
-	const uint32_t signal = mode_bits ? (uint32_t)(((uint64_t)lambda * mode_bits[mode]) >> 11) :
-	                        lambda * rdo_bmode_signal_cost(mode);
+	cand->distortion = sse;
 	// Each coefficient contributes fewer than 32 decisions of at most 8 bits;
 	// the scaled total is below 4096. Avoid pruning if a custom lambda can wrap.
 	if (lambda < (1u << 19) && sse + signal >= cutoff) {
@@ -2205,7 +2230,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				uint32_t rate = 0;
 				if (use_entropy_signal) {
 					const uint32_t bits_q8 = enc_vp8_estimate_keyframe_uv_mode_bits_q8((int)mode);
-					rate += rdo_rate_from_mode_bits_q8(bits_q8 - uv_mode_min_bits_q8);
+					if (fractional) sse += rate_penalty(lambda_uv, bits_q8 - uv_mode_min_bits_q8, 1);
+					else rate += rdo_rate_from_mode_bits_q8(bits_q8 - uv_mode_min_bits_q8);
 				} else {
 					rate += rdo_uv_mode_signal_cost(mode);
 				}
@@ -2241,12 +2267,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					} else if (!use_entropy_rate) {
 						rate += rdo_rate_proxy4x4(ublk_tmp[n]);
 					}
-					for (int i = 0; i < 16; i++) {
-						int32_t v = (int32_t)pred4[i] + (int32_t)res[i];
-						uint8_t r = clamp255_i32(v);
-						int d = (int)src4[i] - (int)r;
-						sse += (uint32_t)(d * d);
-					}
+					sse += sse4x4_src_vs_recon(src4, pred4, res);
 				}
 				for (uint32_t n = 0; n < 4; ++n) {
 					const uint32_t bx = (n & 1u) * 4u;
@@ -2275,12 +2296,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					} else if (!use_entropy_rate) {
 						rate += rdo_rate_proxy4x4(vblk_tmp[n]);
 					}
-					for (int i = 0; i < 16; i++) {
-						int32_t v = (int32_t)pred4[i] + (int32_t)res[i];
-						uint8_t r = clamp255_i32(v);
-						int d = (int)src4[i] - (int)r;
-						sse += (uint32_t)(d * d);
-					}
+					sse += sse4x4_src_vs_recon(src4, pred4, res);
 				}
 
 				// If using dry-run rate, add an actual bool-encoder bitcount for just the UV tokens.
@@ -2385,6 +2401,9 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			int16_t y2_deq[16];
 			int16_t y_dc16[16];
 			uint8_t recon_y_tmp[16 * 16];
+			uint8_t source_y[16][16];
+			for (unsigned n = 0; n < 16; n++)
+				fill4x4_clamped(source_y[n], yuv->y, yuv->y_stride, w, h, x0 + 4 * (n & 3), y0 + 4 * (n >> 2));
 
 			for (Vp8I16Mode mode = VP8_I16_DC_PRED; mode <= VP8_I16_TM_PRED; mode++) {
 				pred16x16_build(pred_tmp, mode, A16, L16, have_above, have_left, 127, 129, above_left);
@@ -2393,9 +2412,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				for (uint32_t n = 0; n < 16; ++n) {
 					const uint32_t bx = (n & 3u) * 4u;
 					const uint32_t by = (n >> 2) * 4u;
-					fill4x4_clamped(src4, yuv->y, yuv->y_stride, w, h, x0 + bx, y0 + by);
 					pred16_fill4x4(ref4, pred_tmp, bx, by);
-					enc_vp8_ftransform4x4(src4, 4, ref4, 4, tmp[n]);
+					enc_vp8_ftransform4x4(source_y[n], 4, ref4, 4, tmp[n]);
 				}
 				enc_vp8_ftransform_wht(&tmp[0][0], y2);
 				for (int n = 0; n < 16; ++n) tmp[n][0] = 0;
@@ -2414,7 +2432,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				uint32_t token_cost = 0;
 				if (use_entropy_signal) {
 					const uint32_t bits_q8 = enc_vp8_estimate_keyframe_ymode_bits_q8((int)mode);
-					rate += rdo_rate_from_mode_bits_q8(bits_q8 - ymode_min_bits_q8);
+					if (fractional) token_cost = rate_penalty(lambda_y, bits_q8 - ymode_min_bits_q8, 1);
+					else rate += rdo_rate_from_mode_bits_q8(bits_q8 - ymode_min_bits_q8);
 				} else {
 					rate += rdo_ymode_signal_cost((uint8_t)mode);
 				}
@@ -2458,7 +2477,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						uint32_t range = 255;
 						const uint32_t bits_q8 = enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(
 						    (int)mode, mb_coeffs_i16, coeff_probs_override, lctx, actx, fractional ? &range : NULL);
-						token_cost = rate_penalty(lambda_y, bits_q8, fractional);
+						token_cost += rate_penalty(lambda_y, bits_q8, fractional);
 					}
 				} else {
 					rate += rdo_rate_weight_y2(rdo_rate_proxy4x4(y2));
@@ -2478,16 +2497,15 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					inv_dct4x4(block_coeffs, res);
 					const uint32_t bx = (uint32_t)(n & 3) * 4u;
 					const uint32_t by = (uint32_t)(n >> 2) * 4u;
-					fill4x4_clamped(src4, yuv->y, yuv->y_stride, w, h, x0 + bx, y0 + by);
 					pred16_fill4x4(ref4, pred_tmp, bx, by);
-					if (search.texture) sse_mb += texture_error(src4, ref4, res) * search.texture / 16;
+					if (search.texture) sse_mb += texture_error(source_y[n], ref4, res) * search.texture / 16;
 					for (uint32_t dy = 0; dy < 4; ++dy) {
 						for (uint32_t dx = 0; dx < 4; ++dx) {
 							const int idx = (int)(dy * 4u + dx);
 							int32_t v = (int32_t)ref4[idx] + (int32_t)res[idx];
 							uint8_t r = clamp255_i32(v);
 							recon_y_tmp[(by + dy) * 16u + (bx + dx)] = r;
-							int d = (int)src4[idx] - (int)r;
+							int d = (int)source_y[n][idx] - (int)r;
 							sse_mb += (uint32_t)(d * d);
 						}
 					}
@@ -2520,7 +2538,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			const int early = tuning && tuning->early_i16 && use_dry_run_rate && lambda_y <= 8192;
 			uint32_t cost_bpred = 0;
 			uint32_t branch_range = ranges[partition];
-			uint32_t texture_bpred = 0;
 			uint32_t bpred_signal_bits_q8 = 0;
 			uint8_t y_has_sel[4][4];
 			for (int rr = 0; rr < 4; rr++) for (int cc = 0; cc < 4; cc++) y_has_sel[rr][cc] = 0;
@@ -2546,8 +2563,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						}
 					}
 
-					fill4x4_clamped(src4, yuv->y, yuv->y_stride, w, h, sx, sy);
 					const uint32_t blk = sb_r * 4u + sb_c;
+					memcpy(src4, source_y[blk], sizeof(src4));
 					const uint16_t* mode_bits_q8 = NULL;
 					if (use_entropy_signal) {
 						const unsigned a = sb_r != 0 ? cand_b_modes[blk - 4u] :
@@ -2638,7 +2655,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						                     above_has_ctx, mode, cutoff, &candidate)) continue;
 						if (trace) {
 							audit.cost[mode] = candidate.cost;
-							audit.distortion[mode] = sse4x4_src_vs_recon(src4, candidate.pred, candidate.res);
+							audit.distortion[mode] = candidate.distortion;
 							audit.estimated[mode] = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
 							    3, 0, left_has_ctx, above_has_ctx, candidate.coeff, NULL, coeff_probs_override);
 							audit.next_range[mode] = branch_range;
@@ -2697,21 +2714,21 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						                   left_has_ctx, above_has_ctx, lambda_y, coeff_probs_override, best->res, best->res,
 						                   tuning->ac_trellis & ENC_TRELLIS_FAST)) {
 							best->has = 0;
+							best->distortion = sse4x4_src_vs_recon(src4, best->pred, best->res);
 							for (int i = 0; i < 16; i++) best->has |= (uint8_t)(best->coeff[i] != 0);
 						}
 						ENC_PROFILE_ADD(sample, sample_trellis_ns, trellis_start);
 					}
 					cand_b_modes[blk] = (uint8_t)best->mode;
 					if (sample) sample->zero_blocks += !best->has;
-					if (search.texture) texture_bpred += texture_error(src4, best->pred, best->res) * search.texture / 16;
+					partial_sse += best->distortion;
 					if (mode_bits_q8) bpred_signal_bits_q8 += mode_bits_q8[best->mode];
 					if (early) {
 						// Only committed distortion and signaling are lower bounds on
 						// the final dry run. B_PRED wins ties, so require strict loss.
-						partial_sse += sse4x4_src_vs_recon(src4, best->pred, best->res);
 						partial_modes += mode_bits_q8 ? mode_bits_q8[best->mode] :
 						                 rdo_bmode_signal_cost(best->mode) << 11;
-						if (partial_sse + texture_bpred + (((uint64_t)lambda_y * partial_modes) >> 11) > best_cost_i16) {
+						if (partial_sse + (((uint64_t)lambda_y * partial_modes) >> 11) > best_cost_i16) {
 							stopped = 1;
 							if (profile) profile->early_blocks += 15u - blk;
 							break;
@@ -2744,22 +2761,11 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			if (use_dry_run_rate && !stopped) {
 				// Recompute B_PRED macroblock cost using a dry-run token bitcount (mode selection inside
 				// the macroblock was still driven by the usual estimator; this improves the I16 vs B_PRED decision).
-				uint32_t sse_y = 0;
-				for (uint32_t dy = 0; dy < 16u; ++dy) {
-					uint32_t sy = y0 + dy;
-					if (sy >= h) sy = h ? (h - 1u) : 0u;
-					const uint8_t* src_row = yuv->y + (size_t)sy * yuv->y_stride;
-					for (uint32_t dx = 0; dx < 16u; ++dx) {
-						uint32_t sx = x0 + dx;
-						if (sx >= w) sx = w ? (w - 1u) : 0u;
-						int d = (int)src_row[sx] - recon.y[(size_t)(y0 + dy) * recon.y_stride + x0 + dx];
-						sse_y += (uint32_t)(d * d);
-					}
-				}
 				uint32_t rate = 0;
 				if (use_entropy_signal) {
 					const uint32_t bits_q8 = enc_vp8_estimate_keyframe_ymode_bits_q8(4);
-					rate += rdo_rate_from_mode_bits_q8(bits_q8 - ymode_min_bits_q8);
+					if (fractional) bpred_signal_bits_q8 += bits_q8 - ymode_min_bits_q8;
+					else rate += rdo_rate_from_mode_bits_q8(bits_q8 - ymode_min_bits_q8);
 				} else {
 					rate += rdo_ymode_signal_cost(4);
 				}
@@ -2784,7 +2790,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				uint32_t range = 255;
 				const uint32_t bits_q8 = enc_vp8_dry_run_keyframe_mb_token_bits_q8_probs(
 				    4, mb_coeffs_bp, coeff_probs_override, lctx, actx, fractional ? &range : NULL);
-				cost_bpred_cmp = sse_y + texture_bpred + rate_penalty(lambda_y, bits_q8, fractional) + lambda_y * rate;
+				cost_bpred_cmp = partial_sse + rate_penalty(lambda_y, bits_q8, fractional) + lambda_y * rate;
 				cost_bpred_cmp += (uint32_t)(((uint64_t)lambda_y * bpred_signal_bits_q8) >> 11);
 			}
 

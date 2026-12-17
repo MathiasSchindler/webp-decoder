@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from benchmark_encoder import executable, inputs, require, write_csv
-from prepare_commons_corpus import SPLITS
+from prepare_commons_corpus import SPLITS, sha256_file
 
 
 def measure(command, timeout):
@@ -51,6 +51,9 @@ def benchmark(args):
         program, *opts = shlex.split(spec, posix=os.name != "nt")
         variants[name] = [executable(program.strip('"')), *opts]
     require(args.runs > 0 and args.timeout > 0, "runs and timeout must be positive")
+    common = shlex.split(args.flags)
+    require("--q" not in common and "--profile" not in common, "use --q separately and time without profiling")
+    hashes = {name: sha256_file(Path(command[0])) for name, command in variants.items()}
     rows = []
     with tempfile.TemporaryDirectory() as work:
         output = Path(work) / "result.webp"
@@ -63,12 +66,14 @@ def benchmark(args):
                         shift = iteration % len(names)
                         for name in names[shift:] + names[:shift]:
                             output.unlink(missing_ok=True)
-                            stats = measure([*variants[name], "--q", str(q), path, output], args.timeout)
+                            stats = measure([*variants[name], *common, "--q", str(q), path, output], args.timeout)
                             current = hashlib.sha256(output.read_bytes()).hexdigest()
                             digest = digest or current
                             require(current == digest, f"{name}: changed bytes for {path} at q{q}")
                             if iteration:
                                 rows.append({**image, "q": q, "variant": name, "run": iteration,
+                                             "encoder_sha256": hashes[name],
+                                             "flags": shlex.join([*variants[name][1:], *common]),
                                              "sha256": digest, **stats})
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_csv(args.out, rows)
@@ -82,6 +87,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--variant", action="append", required=True, help="NAME=EXE [OPTIONS]")
+    parser.add_argument("--flags", default="", help="encoder options shared by the baseline and every trial")
     parser.add_argument("--split", nargs="+", choices=SPLITS, default=["tuning", "evaluation"])
     parser.add_argument("--edges", nargs="+", type=int, default=[896])
     parser.add_argument("--q", nargs="+", type=int, default=[65])
