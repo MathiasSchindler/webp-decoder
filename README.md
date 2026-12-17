@@ -4,6 +4,35 @@ Two command-line tools for **lossy WebP still images**, built without libc or
 external runtime libraries. Convert WebP to PNG, PPM, or raw YUV, or encode PNG
 to WebP.
 
+## Try the browser encoder
+
+The [static demo](docs/index.html) runs the C encoder locally in a Web Worker.
+Open a JPEG, PNG or WebP, choose Default, Perceptual photo or Fast, and adjust
+quality and deblocking. Drag the divider to compare, then download the WebP.
+Images are not uploaded. The browser decodes the input and displays the output;
+the encoder receives canvas RGBA pixels with transparency flattened onto white.
+The demo limits input to 12 megapixels and 16,383 pixels per side.
+
+Serve the included files over HTTP, not `file://`:
+
+```sh
+python -m http.server 8000 --bind 127.0.0.1 --directory docs
+```
+
+Open <http://127.0.0.1:8000/>. For GitHub Pages, publish `/docs` from the
+branch containing the demo. No build step is needed on the server.
+
+After changing the encoder, rebuild `docs/encoder.wasm` with Python 3, Clang
+with the wasm32 target and `wasm-ld`:
+
+```sh
+python scripts/build_wasm.py
+```
+
+Use `--clang` to specify the compiler path. No Emscripten or WASI SDK is needed.
+Each encode uses a fresh instance with up to 512 MiB of linear memory. The
+reported time covers encoding, not image loading or WebAssembly startup.
+
 ## Build on Linux x86-64
 
 On Linux x86-64, with GNU Make and a C toolchain:

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebP Lab · Standalone WebP encoder</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <header>
+    <strong><span class="mark" aria-hidden="true">◩</span> WebP Lab</strong>
+    <a href="https://github.com/MathiasSchindler/webp-decoder">Source on GitHub ↗</a>
+  </header>
+  <main>
+    <h1>WebP encoder</h1>
+    <p>Drop a photo or try the sample. Our C encoder runs locally in WebAssembly. Nothing is uploaded.</p>
+    <noscript>This demo needs JavaScript and WebAssembly.</noscript>
+    <div class="workspace">
+      <section aria-label="Image comparison">
+        <div class="bar">
+          <span id="name"></span>
+          <button id="zoom" disabled>Actual size</button>
+          <button id="open">Open image</button>
+          <input hidden type="file" id="file" accept="image/png,image/jpeg,image/webp">
+        </div>
+        <div class="viewport">
+          <div id="stage">
+            <canvas id="source" width="896" height="458">Original</canvas>
+            <img id="result" hidden alt="Encoded WebP">
+            <div id="comparison" hidden>
+              <span>Original</span><span>WebP</span>
+              <div id="divider"></div>
+              <input id="split" type="range" aria-label="Original image share" value="50">
+            </div>
+          </div>
+        </div>
+        <div class="bar info">
+          <span id="dimensions"></span>
+          <span>Drag the divider to compare</span>
+        </div>
+      </section>
+      <section aria-label="Encoder settings">
+        <label for="preset">Preset</label>
+        <select id="preset">
+          <option value="0">Default</option>
+          <option value="1">Perceptual photo · experimental</option>
+          <option value="2">Fast · B_PRED</option>
+        </select>
+        <label for="quality">Quality <output id="value" for="quality">75</output></label>
+        <input id="quality" type="range" min="0" max="100" value="75">
+        <label for="filter">Deblocking</label>
+        <select id="filter">
+          <option value="0">Use preset</option>
+          <option value="1">Fixed by quality</option>
+          <option value="2">Off</option>
+        </select>
+        <dl>
+          <div><dt>Source file</dt><dd id="original">—</dd></div>
+          <div><dt>WebP</dt><dd id="size">—</dd></div>
+          <div><dt>Encode time</dt><dd id="time">—</dd></div>
+        </dl>
+        <a id="download" aria-disabled="true">Download WebP ↓</a>
+        <div role="status" id="status"></div>
+      </section>
+    </div>
+    <p>JPEG, PNG or WebP stills up to 12 megapixels and 16,383 pixels per side. Transparency is flattened onto white. Metadata is removed.</p>
+    <footer>Sample: <a href="https://commons.wikimedia.org/wiki/File:NGC2207%2BIC2163.jpg">NGC 2207 &amp; IC 2163</a> · NASA/ESA and The Hubble Heritage Team (STScI) · Public domain</footer>
+  </main>
+</body>
+</html>

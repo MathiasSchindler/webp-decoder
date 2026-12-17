@@ -108,7 +108,9 @@ NOLIBC_MEMOP void* memset(void* dst, int c, size_t n) {
 	size_t word = v;
 	word |= word << 8;
 	word |= word << 16;
-	if (sizeof(size_t) == 8) word |= word << 32;
+#if SIZE_MAX > UINT32_MAX
+	word |= word << 32;
+#endif
 
 	MemWord* dw = (MemWord*)d;
 	while (n >= 8u * sizeof(size_t)) {
