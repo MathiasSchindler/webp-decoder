@@ -144,12 +144,27 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R24 | Optimize perceptually important coefficients selectively | [P3 - Sparse edits tested][cycle2] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R25 | Distill an offline perceptual teacher into integer rules | [P3 - Stump overfit][cycle2] | `scripts/fit_photo_policy.py`, `src/encoder_main.c` |
 | R26 | Optimize whole-image rate-distortion and target size | [P3 - Offline bounded search][cycle2] | `scripts/encode_budget.py`, `scripts/benchmark_encoder.py` |
+| R27 | Perceptual deblocking | [A - Gradient penalty tested; BA misses][cycle3] | `src/encoder/enc_loopfilter.c` |
+| R28 | Stable filter selection | [A - Near ties opt-in; Swift regression][cycle3] | `src/encoder/enc_loopfilter.c` |
+| R29 | Resolution-aware perceptual tuning | [A - Paired resizes measured; scale rule open][cycle3] | `src/encoder/enc_segmentation.c` |
+| R30 | Adaptive spectral quantization | B - Planned | `src/encoder/enc_recon.c` |
+| R31 | Content-adaptive chroma correction | B - Planned | `src/encoder/enc_chroma.c` |
+| R32 | Quantization-aware chroma correction | B - Planned | `src/encoder/enc_chroma.c` |
+| R33 | Local bit allocation | B - Planned | `src/encoder/enc_recon.c` |
+| R34 | Photographic policy selection | C - Planned | `src/encoder_main.c` |
+| R35 | Segmentation boundaries | C - Planned | `src/encoder/enc_segmentation.c` |
+| R36 | Decision-specific RD costs | C - Planned | `src/encoder/enc_recon.c` |
+| R37 | Selective coefficient rounding | C - Planned | `src/encoder/enc_quant.c`, `src/encoder/enc_recon.c` |
+| R38 | Neighbor prediction lookahead | D - Planned | `src/encoder/enc_recon.c` |
+| R39 | Offline perceptual fitting | D - Planned | `scripts/fit_photo_policy.py` |
+| R40 | Maximum-effort photo search | D - Planned | `scripts/encode_budget.py` |
 
 [research]: encoder.md#r01-r13-native-arm64-experiments
 [followup]: encoder.md#count-only-search-and-entropy-signaling
 [photo]: encoder.md#automatic-photo-search
 [cycle2]: encoder.md#r14-r26-photography-trials
 [preset]: encoder.md#perceptual-photo-preset
+[cycle3]: encoder.md#r27-r29-deblocking-and-resolution
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -596,6 +611,113 @@ Prerequisites for comparing new policies:
   target-size operation separate from ordinary quality-based encoding.
 
 ---
+
+## Photography research cycle: R27-R40
+
+Run phases A-D in order, isolating changes against the saved unflagged
+encoder and then testing their combination. Follow the [promotion
+checklist](#completion-and-default-promotion) for each. The 49 previous
+originals are development data. Expand towards 150-200 disjoint Commons
+photographs including night, portrait and high-ISO scenes. Reserve unseen
+originals before tuning. Compare the same scenes at 320, 896, 1920 and,
+where available, 3840 pixels; never treat a resize as an independent scene.
+
+Cycle targets, not predictions: median -5% bytes at matched SSIMULACRA2,
+-7% at matched Butteraugli and +0.15 dB RGB PSNR at matched bytes, with
+at most 5% additional median time and peak memory. Investigate individual
+losses over 0.5 S2, 0.05 Butteraugli or 0.05 dB PSNR with denser curves
+and matched-size crops. Require no confirmed breaches on independent data.
+Retain explicit overrides and check both automatic and fallback paths.
+
+### R27 - Perceptually informed deblocking
+
+Keep the candidate set and sampling fixed. Compare pixel SSE with a penalty
+for losing source gradients near block boundaries. Distinguish artificial
+steps from genuine edges on gradients, foliage and ringing. Separately test
+VP8 sharpness. Measure decoded RGB, filter time and bytes, not just edge cost.
+
+### R28 - Stabilize filter selection
+
+Hold scoring fixed. Prefer gentler levels on near ties; compare finer spacing,
+stratified samples and sequential horizontal/vertical filtering. Record level
+jumps across adjacent qualities and small changes to R15/R20, especially Kent
+q25. Check filter-off, fixed-level overrides and fallback at qindex zero.
+
+### R29 - Resolution-aware perceptual optimization
+
+Repeat the preset comparison on paired resizes. Relate changes to edge
+width, neighbor correlation and band energy relative to quantization rather
+than dimensions alone. Check both sides of the automatic photo threshold
+and recheck the four R14-R26 exceptions before fitting a scale rule.
+
+### R30 - Adaptive spectral quantization
+
+Compare fixed 60/70/80% thresholds with bounded qindex and activity tables
+for directional and diffuse detail. Test I4 and I16 separately, keeping DC,
+Y2 and signaled reconstruction steps unchanged. Inspect lost lines and ringing.
+
+### R31 - Content-adaptive chroma correction
+
+Compare zero, damped, one and two iterations on neutral areas, saturated
+edges and skin. Test local selection against global selection. Measure final
+RGB, seams, scratch memory and time; require no change on bypassed inputs.
+
+### R32 - Quantization-aware chroma optimization
+
+Predict which R31 corrections survive the UV quantizer. Compare predicted
+and actual token changes, bytes and post-filter RGB against conversion-only
+SSE, including Swift, clipping and odd dimensions. Charge the predictor cost.
+
+### R33 - Improve local bit allocation
+
+Separate gradients, isolated edges, repetitive texture and noise in R20's
+bounded lambda scale. Pin filtering and segmentation for ablations. Inspect
+spatial bit maps and rate drift; verify neutral-scale byte parity.
+
+### R34 - Improve photographic policy selection
+
+Compare R14 residual and direction features against brightness/size and
+both forced branches. Measure regret on stars, noise, hair, feathers and
+graphics. Keep the conservative fallback for uncertain decisions.
+
+### R35 - Optimize segmentation boundaries
+
+Smooth isolated two-class assignments only where distortion and map bits
+justify it. Scale deltas by actual quantizer steps. Check decoded IDs, edge
+transitions, empty classes and high-quality size spikes against R19.
+
+### R36 - Recalibrate rate-distortion costs
+
+Use R04 replay to fit separate integer costs for I4, I16, Y2, UV, mode
+signaling and EOB. Verify prediction error and actual decision regret on
+held-out scenes before combining changes; bound arithmetic and table size.
+
+### R37 - Improve coefficient rounding decisions
+
+Probe near-threshold coefficients, especially the last nonzero, using token
+and EOB costs. Compare with ordinary rounding and full R18 trellis. Check
+context propagation, work per accepted change and final decoded quality.
+
+### R38 - Improve inter-block prediction decisions
+
+For close candidates estimate actual next-block prediction error rather
+than reweighting boundary SSE. Compare against exhaustive lookahead on
+sampled blocks. Check predictor state, raster boundaries, regret and latency.
+
+### R39 - Perceptual optimization through offline training
+
+Fit bounded integer tables or shallow trees for R27-R37 from measured
+alternatives, including R40 labels when available. Split by original scene,
+compare with simple rules, verify C parity and report worst-case regret.
+No runtime model files, inference libraries or holdout tuning.
+
+### R40 - Maximum-effort photographic encoder
+
+Build an opt-in offline search across filter, segmentation, quantization
+and coefficient policies under a fixed byte cap. Decode and score actual
+outputs, record winning settings for R39 and verify deterministic replay.
+Compare with R26, the perceptual preset and tuned libwebp; report misses,
+attempts, total time and peak memory. Keep retries out of ordinary encoding.
 
 ## Current regression suite
 

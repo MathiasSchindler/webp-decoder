@@ -8,6 +8,83 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## R27-R29 deblocking and resolution
+
+**Research only, defaults unchanged.** Use `--photo-trial gradient` to add
+squared gradient magnitude loss across the seven adjacent pixel pairs of
+each sampled edge to pixel SSE. `stable` retains ordinary SSE but prefers
+the lowest positive level within the existing 0.3% margin of the minimum
+when that would reduce the selected level. It never turns filtering off on
+a tie. `gradient-stable` combines both. Explicit loopfilter options bypass
+these trials, including `--loopfilter-auto`. Sampling, candidate levels,
+sharpness and coefficient decisions are unchanged.
+
+Windows ARM64 Clang -O3, base `d18bca2` (encoder SHA-256 prefix
+`571266d015de`), trial `9369b85b0a71`. All six Commons splits (49 originals,
+all development data), q25/50/75/90. Sizes are maximum long edges without
+upscaling. Medians versus unflagged at matched bytes; last column is
+percentage change in bytes at matched SSIMULACRA2 (S2). Filter-only trials
+use paired log-byte integration without discarding dominated points for
+score differences, since each pair had identical file size. Matched-score
+rates and the perceptual preset use the benchmark's overlapping frontiers.
+
+| Trial | Edge | S2 | Butteraugli | RGB PSNR dB | S2 wins | Bytes % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| gradient | 896 | +.153 | .000 | .000 | 38/49 | -.64 |
+| stable | 320 | +.124 | -.001 | +.003 | 42/49 | -.53 |
+| stable | 896 | +.154 | .000 | +.0005 | 42/49 | -.64 |
+| stable | 1920 | +.161 | -.008 | .000 | 41/49 | -.80 |
+| gradient-stable | 896 | +.387 | -.005 | -.005 | 47/49 | -1.84 |
+| perceptual | 320 | +1.139 | -.110 | +.218 | 49/49 | -4.75 |
+| perceptual | 896 | +.829 | -.117 | +.119 | 48/49 | -3.37 |
+| perceptual | 1920 | +.685 | -.121 | +.031 | 46/49 | -3.15 |
+
+At 896, gradient alone exceeded +.05 Butteraugli on four scenes. The
+combination also missed on four and lost over .05 dB on three. Stable
+changed 101/196 levels at 896, with no S2 losses there. Across all three
+sizes stable had three Butteraugli misses and no S2 or PSNR limit misses.
+Rechecking q25..90 step 5 cleared 97364279 at 320 (-.049) and 146881886
+at 896 (-.015). **Emerald Swift at 320 still lost +.071** (q75: +.343).
+Discarding dominated points would report only +.025 on this dense grid.
+At Kent 896, stable kept q25 level 14 and reduced the sum of absolute
+adjacent level changes from 21 to 12. Restricting stable to the automatic
+photo branch would avoid Swift but also skip all 49 small inputs. Test on
+independent originals before considering that restriction.
+
+R29: using identical scenes rather than different subsets, perceptual
+still loses some advantage at larger sizes (median within-scene 1920
+minus 320 gain: -.615 S2, -.155 dB). At 1920 seven PSNR losses exceeded
+.05 dB: 16616059, 74373660, 157329464, 31163870, 71367270, 115821086,
+146881886. At 320 twelve BA losses exceeded .05 on the coarse grid.
+Recheck densely before fitting a scale rule. All 320 inputs used fallback
+search versus 43/49 on the photo branch at each larger size; isolate this
+switch before attributing differences to spatial frequency.
+
+Each scored file passed dwebp RGB parity. The unflagged build reproduced
+292 saved-build encodes (all 896 plus evaluation, fog and holdout at both
+other sizes), plus 72 endpoint/override comparisons. Commons smoke passed.
+At 896 on evaluation and validation, warmup then four rotated repetitions
+per q, stable/base median wall ratio 1.014 (IQR .954-1.067), peak working
+set 1.000; unflagged/base 1.013 wall. No reliable speed difference. Native
+Linux, fresh holdout, visual review, sharpness and finer candidates remain open.
+
+Reproduce the quality grid with the benchmark tools on PATH (set the two
+metric executable paths). Repeat for `tuning`, `training`, `validation`,
+`holdout` and `fog` with separate output directories. Gradient variants
+only need the 896 grid for the table. For dense checks use `--scene` and
+`--q 25 30 35 40 45 50 55 60 65 70 75 80 85 90`. For paired scores use
+`curve_difference` on the two sorted `(log(bytes), score)` series from
+`samples.csv` directly, after verifying identical sizes at each q.
+
+```sh
+python scripts/benchmark_encoder.py --encoder build/encoder --decoder build/decoder \
+  --split evaluation --edges 320 896 1920 --q 25 50 75 90 --timeout 60 --runs 1 \
+  --variant 'gradient=--photo-trial gradient' --variant 'stable=--photo-trial stable' \
+  --variant 'gradient-stable=--photo-trial gradient-stable' \
+  --variant 'perceptual=--photo-trial perceptual' --profile \
+  --ssimulacra2 "$S2" --butteraugli "$BA" --out-dir build/r27-evaluation
+```
+
 ## Perceptual photo preset
 
 **Opt in with `--photo-trial perceptual`.** The ordinary encoder has not

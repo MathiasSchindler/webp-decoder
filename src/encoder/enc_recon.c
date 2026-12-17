@@ -3029,7 +3029,8 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	if (auto_filter_out) {
 		const uint64_t filter_start = enc_profile_start(profile != NULL);
 		const EncYuv420Image reconstructed = {w, h, recon.y_stride, recon.uv_stride, recon.y, recon.u, recon.v};
-		enc_vp8_loopfilter_auto((uint8_t)qindex, yuv, &reconstructed, y_modes, out, coeffs_per_mb, auto_filter_out);
+		enc_vp8_loopfilter_auto((uint8_t)qindex, yuv, &reconstructed, y_modes, out, coeffs_per_mb,
+		                        tuning ? tuning->filter_policy : 0, auto_filter_out);
 		ENC_PROFILE_ADD(profile, filter_ns, filter_start);
 	}
 	enc_vp8_recon_free(&recon);

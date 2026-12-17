@@ -593,6 +593,9 @@ int main(int argc, char** argv) {
 			tuning.local_lambda = perceptual || !strcmp(trial, "spectral-local");
 			iterations = perceptual || !strcmp(trial, "spectral-chroma");
 		} else if (!strcmp(trial, "exact")) tuning.bound_i16 = 1;
+		else if (!strcmp(trial, "gradient")) tuning.filter_policy = ENC_FILTER_GRADIENT;
+		else if (!strcmp(trial, "stable")) tuning.filter_policy = ENC_FILTER_STABLE;
+		else if (!strcmp(trial, "gradient-stable")) tuning.filter_policy = ENC_FILTER_GRADIENT | ENC_FILTER_STABLE;
 		else if (!strcmp(trial, "magnitude")) tuning.frequency = 2;
 		else if (!strcmp(trial, "masked")) tuning.frequency = 3;
 		else if (!strcmp(trial, "haar")) tuning.texture = 4;
@@ -628,6 +631,7 @@ int main(int argc, char** argv) {
 			return 2;
 		}
 	}
+	if (loopfilter_override >= 0) tuning.filter_policy = 0;
 	const int auto_filter = loopfilter_override >= 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
 	if (auto_filter && mode != ENC_MODE_BPRED_RDO) {
 		fmt_write_str(OS_STDERR, "error: automatic deblocking requires --mode bpred-rdo\n");

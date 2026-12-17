@@ -60,7 +60,7 @@ typedef struct {
 enum { FILTER_TRIAL_COUNT = 5, FILTER_SAMPLE_LIMIT = 256 };
 
 static void score_edge(const uint8_t* source, int source_step, const uint8_t* recon, int recon_step,
-                       int mb_edge, FilterTrial trials[FILTER_TRIAL_COUNT]) {
+                       int mb_edge, unsigned policy, FilterTrial trials[FILTER_TRIAL_COUNT]) {
 	uint8_t original[8], before[8];
 	for (int k = -4; k < 4; k++) {
 		original[4 + k] = source[k * source_step];
@@ -81,13 +81,22 @@ static void score_edge(const uint8_t* source, int source_step, const uint8_t* re
 			const int diff = (int)sample[k] - (int)original[k];
 			trials[i].error += (uint32_t)(diff * diff);
 		}
+		if (policy & ENC_FILTER_GRADIENT) {
+			// Penalize lost detail, not the removal of an artificial block step.
+			for (int k = 1; k < 8; k++) {
+				const int src = original[k] - original[k - 1];
+				const int dst = sample[k] - sample[k - 1];
+				const int loss = (src < 0 ? -src : src) - (dst < 0 ? -dst : dst);
+				if (loss > 0) trials[i].error += (uint32_t)(loss * loss);
+			}
+		}
 	}
 }
 
 static void score_mb_plane(const uint8_t* source, const uint8_t* recon, uint32_t source_stride,
                            uint32_t recon_stride, uint32_t width, uint32_t height,
                            uint32_t mb_x, uint32_t mb_y, uint32_t block, int subblocks,
-                           FilterTrial trials[FILTER_TRIAL_COUNT]) {
+                           unsigned policy, FilterTrial trials[FILTER_TRIAL_COUNT]) {
 	const uint32_t x = mb_x * block, y = mb_y * block;
 	for (uint32_t edge = 0; edge < block && (edge == 0 || subblocks); edge += 4) {
 		const uint32_t ex = x + edge, ey = y + edge;
@@ -95,12 +104,12 @@ static void score_mb_plane(const uint8_t* source, const uint8_t* recon, uint32_t
 			if (ex >= 4u && ex + 3u < width && y + offset < height) {
 				score_edge(source + (size_t)(y + offset) * source_stride + ex, 1,
 				           recon + (size_t)(y + offset) * recon_stride + ex, 1,
-				           edge == 0, trials);
+				           edge == 0, policy, trials);
 			}
 			if (ey >= 4u && ey + 3u < height && x + offset < width) {
 				score_edge(source + (size_t)ey * source_stride + x + offset, (int)source_stride,
 				           recon + (size_t)ey * recon_stride + x + offset, (int)recon_stride,
-				           edge == 0, trials);
+				           edge == 0, policy, trials);
 			}
 		}
 	}
@@ -108,7 +117,7 @@ static void score_mb_plane(const uint8_t* source, const uint8_t* recon, uint32_t
 
 void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const EncYuv420Image* recon,
                             const uint8_t* y_modes, const int16_t* coeffs, size_t coeffs_per_mb,
-                            EncVp8LoopFilterParams* out) {
+                            unsigned policy, EncVp8LoopFilterParams* out) {
 	enc_vp8_loopfilter_from_qindex(qindex, out);
 	const int base = out->level;
 	if (base == 0) return;
@@ -131,11 +140,11 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 		}
 		const uint32_t x = mb % cols, y = mb / cols;
 		score_mb_plane(source->y, recon->y, source->y_stride, recon->y_stride,
-		               width, height, x, y, 16, subblocks, trials);
+		               width, height, x, y, 16, subblocks, policy, trials);
 		score_mb_plane(source->u, recon->u, source->uv_stride, recon->uv_stride,
-		               uv_w, uv_h, x, y, 8, subblocks, trials);
+		               uv_w, uv_h, x, y, 8, subblocks, policy, trials);
 		score_mb_plane(source->v, recon->v, source->uv_stride, recon->uv_stride,
-		               uv_w, uv_h, x, y, 8, subblocks, trials);
+		               uv_w, uv_h, x, y, 8, subblocks, policy, trials);
 	}
 	int best = 0;
 	for (int i = 1; i < FILTER_TRIAL_COUNT; i++) {
@@ -143,4 +152,12 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 	}
 	// Isolated edges only approximate the full filtering pass.
 	if (trials[best].error * 1000u < trials[0].error * 997u) out->level = (uint8_t)trials[best].level;
+	if (policy & ENC_FILTER_STABLE) {
+		// Compare every candidate to the same minimum; never disable on a near tie.
+		for (int i = 0; i < FILTER_TRIAL_COUNT; i++) {
+			if (trials[i].level > 0 && trials[i].level < out->level &&
+			    trials[i].error * 997u <= trials[best].error * 1000u)
+				out->level = (uint8_t)trials[i].level;
+		}
+	}
 }

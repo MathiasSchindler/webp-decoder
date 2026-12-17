@@ -145,6 +145,16 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
             "color preset did not select capped deblocking")
     require(encode(photo, *preset, "--no-loopfilter") == encode(photo, "--no-loopfilter", *preset),
             "filter override depends on preset argument order")
+    for trial in ("gradient", "stable", "gradient-stable"):
+        for override in ("--loopfilter-auto", "--loopfilter", "--no-loopfilter", "--loopfilter-soft"):
+            require(encode(photo, "--photo-trial", trial, override) == encode(photo, override),
+                    f"{trial} ignored {override}")
+    levels = []
+    for flags in ((), ("--photo-trial", "stable")):
+        encode(photo, *flags)
+        info, _ = run(decoder, "-info", output)
+        levels.append(int(re.search(rb"(?m)^  Level:[ \t]+([0-9]+)$", info)[1]))
+    require(0 < levels[1] < levels[0], f"{photo}: expected gentler near-tie filter, got {levels}")
     run(encoder, "--mode", "dc", "--loopfilter-soft", photo, output, status=2)
     for trial, offsets in (("three", (-4, 0, 4)), ("four", (-4, -1, 1, 4))):
         encode(photo, "--photo-trial", trial)

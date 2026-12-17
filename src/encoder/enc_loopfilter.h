@@ -16,6 +16,11 @@ typedef struct {
 	uint8_t use_lf_delta; // 0/1 (not used yet)
 } EncVp8LoopFilterParams;
 
+enum {
+	ENC_FILTER_GRADIENT = 1,
+	ENC_FILTER_STABLE = 2,
+};
+
 // Deterministic loopfilter parameter selection.
 // This is intentionally a simple heuristic for now, but mirrors the general
 // VP8 intent: stronger filtering at lower quality (higher qindex).
@@ -25,7 +30,7 @@ void enc_vp8_loopfilter_from_qindex(uint8_t qindex, EncVp8LoopFilterParams* out)
 // samples along a bounded set of VP8 block edges.
 void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const EncYuv420Image* recon,
                             const uint8_t* y_modes, const int16_t* coeffs, size_t coeffs_per_mb,
-                            EncVp8LoopFilterParams* out);
+                            unsigned policy, EncVp8LoopFilterParams* out);
 
 #ifdef __cplusplus
 }
