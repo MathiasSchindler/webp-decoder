@@ -4,6 +4,7 @@
 import argparse
 from array import array
 import csv
+from importlib.metadata import version
 from dataclasses import dataclass
 import io
 import json
@@ -76,6 +77,7 @@ def inputs(split, corpus, edges):
             require(min(w, h) > 0 and max(w, h) == min(edge, max(source["width"], source["height"])),
                     f"{path}: unexpected prepared dimensions {w}x{h}")
             yield path, {"split": split, "scene": source["id"], "edge": edge,
+                         "scene_group": source.get("scene_group") or source["id"],
                          "width": w, "height": h, "input_sha256": digest}
 
 
@@ -103,9 +105,23 @@ def score(text, metric):
     return value
 
 
+def butteraugli_scores(text):
+    result = {"butteraugli": score(text, "butteraugli")}
+    lines = text.strip().splitlines()
+    if len(lines) == 2:
+        norm = score(lines[1].split(b":", 1)[1], "butteraugli_3norm")
+        require(norm >= 0, "negative Butteraugli 3-norm")
+        result["butteraugli_3norm"] = norm
+    return result
+
+
+def direction(metric):
+    return -1 if metric.startswith("butteraugli") else 1
+
+
 def budget_winners(samples, budget, metric):
     feasible = [row for row in samples if row["bytes"] <= budget]
-    sign = -1 if metric == "butteraugli" else 1
+    sign = direction(metric)
     return max(feasible, key=lambda row: (sign * row[metric], -row["bytes"], -row["q"]), default=None)
 
 
@@ -122,7 +138,7 @@ def refinement_qualities(samples, budgets, metric, radius):
 
 
 def frontier(samples, metric):
-    sign = -1 if metric == "butteraugli" else 1
+    sign = direction(metric)
     points = sorted((math.log(row["bytes"]), -sign * row[metric]) for row in samples
                     if math.isfinite(row[metric]))
     result = []
@@ -153,7 +169,7 @@ def curve_difference(a, b):
 
 def report_curves(samples, image, variants, metrics):
     for metric in metrics:
-        sign = -1 if metric == "butteraugli" else 1
+        sign = direction(metric)
 
         def curves(name):
             rows = [r for r in samples if r["variant"] == name]
@@ -184,7 +200,7 @@ def report_curves(samples, image, variants, metrics):
                    delta is not None or rate is not None else "no-overlap"}
 
 
-def report_budgets(samples, image, variants, budgets, metric):
+def report_budgets(samples, image, variants, budgets, metric, metrics=()):
     by_variant = {v.name: [row for row in samples if row["variant"] == v.name] for v in variants}
     by_variant["ours-envelope"] = [row for v in variants if not v.reference and v.name != "previous"
                                    for row in by_variant[v.name]]
@@ -203,6 +219,7 @@ def report_budgets(samples, image, variants, budgets, metric):
                 row.update(winner_variant=winner["variant"], q=winner["q"], bytes=winner["bytes"],
                            utilization=winner["bytes"] / budget, score=winner[metric],
                            encode_median_ns=winner["encode_median_ns"])
+                row.update({key: winner[key] for key in metrics})
             yield row
 
 
@@ -229,13 +246,68 @@ def hotspot(values, baseline, width, height):
             "peak_mb_delta": statistics.mean(values[k] - baseline[k] for k in block)}
 
 
-def measure_image(path, image, variants, tools, args, scratch, metric):
+REGIONS = ("butteraugli_p99", "butteraugli_p999", "butteraugli_worst8",
+           "butteraugli_worst16", "butteraugli_worst32")
+
+
+def regions(values, width, height, baseline=None):
+    import numpy as np
+    pixels = np.asarray(values).reshape(height, width)
+    n = pixels.size
+    ranks = [n - 1 - n // 100, n - 1 - n // 1000]
+    tails = np.partition(pixels.ravel(), ranks)
+    result = {key: float(tails[i]) for key, i in zip(REGIONS, ranks)}
+    # Summed areas cover every window, including those straddling VP8 boundaries.
+    sums = np.pad(pixels.cumsum(0, dtype=np.float64).cumsum(1), ((1, 0), (1, 0)))
+    for size in (8, 16, 32):
+        h, w = min(size, height), min(size, width)
+        windows = sums[h:, w:] - sums[:-h, w:] - sums[h:, :-w] + sums[:-h, :-w]
+        result[f"butteraugli_worst{size}"] = float(windows.max()) / (w * h)
+    if baseline is not None:
+        delta = pixels - np.asarray(baseline).reshape(height, width)
+        result.update(worse_area_pct=100 * float(np.mean(delta > .35)),
+                      better_area_pct=100 * float(np.mean(delta < -.35)))
+    return result
+
+
+def offline_metrics(args):
+    if not (args.cvvdp or args.iw_ssim):
+        return None
+    import torch
+    torch.set_num_threads(min(4, os.cpu_count() or 1))
+    if args.cvvdp:
+        import pycvvdp
+        model = pycvvdp.cvvdp(display_name=args.display, device=torch.device("cpu"), quiet=True)
+    if args.iw_ssim:
+        from piq import information_weighted_ssim
+
+    @torch.no_grad()
+    def evaluate(reference, decoded, width, height):
+        def tensor(pixels):
+            raw = torch.frombuffer(bytearray(pixels), dtype=torch.uint8)
+            return raw.reshape(1, height, width, 3).permute(0, 3, 1, 2).float() / 255
+
+        test, original = tensor(decoded), tensor(reference)
+        result = {}
+        if args.cvvdp:
+            result["cvvdp"] = model.predict(test, original, dim_order="BCHW")[0].item()
+        if args.iw_ssim:
+            result["iw_ssim"] = information_weighted_ssim(test, original).item()
+        for key, value in result.items():
+            require(math.isfinite(value), f"{key}: non-finite metric result")
+        return result
+
+    return evaluate
+
+
+def measure_image(path, image, variants, tools, args, scratch, rank_metric, evaluate=None):
     reference = scratch / "reference.ppm"
     decoded = scratch / "decoded.ppm"
     decoded_png = scratch / "decoded.png"
     width, height = image["width"], image["height"]
     run([tools["magick"], path, "-depth", "8", reference], args.timeout)
-    require(read_ppm_p6(reference)[:2] == (width, height), f"{path}: reference dimensions changed")
+    rw, rh, source = read_ppm_p6(reference)
+    require((rw, rh) == (width, height), f"{path}: reference dimensions changed")
     files = {v.name: scratch / f"{v.name}.webp" for v in variants}
     for v in variants:
         run(v.command(args.q[0], path, files[v.name]), args.timeout)
@@ -272,16 +344,27 @@ def measure_image(path, image, variants, tools, args, scratch, metric):
                 for metric in ("butteraugli", "ssimulacra2"):
                     if metric in tools:
                         command = [tools[metric], path, decoded_png]
-                        if metric == "butteraugli" and args.hotspots:
+                        if metric == "butteraugli" and (args.hotspots or args.regions):
                             pfm = scratch / "distance.pfm"
                             pfm.unlink(missing_ok=True)
                             command.extend(["--rawdistmap", pfm])
-                        measured[metric] = score(run(command, args.timeout).stdout, metric)
-                        if metric == "butteraugli" and args.hotspots:
+                        text = run(command, args.timeout).stdout
+                        if metric == "butteraugli":
+                            measured.update(butteraugli_scores(text))
+                            require(args.rank != "butteraugli_3norm" or args.rank in measured,
+                                    "this Butteraugli executable did not report a 3-norm")
+                        else:
+                            measured[metric] = score(text, metric)
+                        if metric == "butteraugli" and (args.hotspots or args.regions):
                             values = distance_map(pfm, width, height)
-                            if v.name == "ours":
-                                baseline = values
-                            measured.update(hotspot(values, baseline, width, height))
+                            if args.hotspots:
+                                if v.name == "ours":
+                                    baseline = values
+                                measured.update(hotspot(values, baseline, width, height))
+                            if args.regions:
+                                measured.update(regions(values, width, height, baseline if args.hotspots else None))
+            if evaluate:
+                measured.update(evaluate(source, rgb[len(header):], width, height))
             profile = []
             if args.profile and not v.reference:
                 result = run(v.command(q, path, output, profile=True), args.timeout)
@@ -303,7 +386,7 @@ def measure_image(path, image, variants, tools, args, scratch, metric):
             probes = {}
             for v in variants:
                 own = [r for r in grid_samples if r["variant"] == v.name]
-                for probe in refinement_qualities(own, budget_bytes, metric, args.refine_radius):
+                for probe in refinement_qualities(own, budget_bytes, rank_metric, args.refine_radius):
                     probes.setdefault(probe, []).append(v)
             tasks.extend(sorted(probes.items()))
 
@@ -333,6 +416,7 @@ def save_winners(path, selected, samples, variants, scratch, timeout):
 
 
 def benchmark(args):
+    require(not args.regions or args.butteraugli, "--regions needs --butteraugli")
     require(not args.hotspots or (args.butteraugli and not args.refine_radius),
             "--hotspots needs --butteraugli and a shared grid (--refine-radius 0)")
     require(not args.out_dir.exists(), "use a new --out-dir to avoid overwriting a run")
@@ -367,7 +451,15 @@ def benchmark(args):
         variants.append(Variant("cwebp-sharp", tools["cwebp"], (*flags, "-sharp_yuv"), True))
     metrics = ["psnr_rgb_db", *(name for name in ("butteraugli", "ssimulacra2") if name in tools)]
     metric = args.rank or metrics[-1]
-    require(metric in metrics, f"{metric}: specify its metric executable before selecting it")
+    optional = [key for key in ("cvvdp", "iw_ssim") if getattr(args, key)]
+    metrics.extend(optional)
+    if args.regions:
+        metrics.extend(REGIONS)
+    require(metric in metrics or (metric == "butteraugli_3norm" and args.butteraugli),
+            f"{metric}: enable this metric before selecting it")
+    evaluate = offline_metrics(args)
+    packages = (["numpy"] if args.regions or optional else []) + (["torch"] if optional else [])
+    versions = {pkg: version(pkg) for pkg in packages + ["piq" if k == "iw_ssim" else k for k in optional]}
     photos = list(inputs(args.split, args.corpus_dir, args.edges))
     if args.scene:
         missing = set(args.scene) - {image["scene"] for _, image in photos}
@@ -378,11 +470,15 @@ def benchmark(args):
         scratch = Path(directory)
         for path, image in photos:
             rows = []
-            for row, profile in measure_image(path, image, variants, tools, args, scratch, metric):
+            for row, profile in measure_image(path, image, variants, tools, args, scratch, metric, evaluate):
                 rows.append(row)
                 profiles.extend({**image, "variant": row["variant"], "q": row["q"], **r} for r in profile)
+            if not raw_rows and "butteraugli_3norm" in rows[0]:
+                metrics.append("butteraugli_3norm")
+            require(all(("butteraugli_3norm" in row) == ("butteraugli_3norm" in metrics) for row in rows),
+                    "inconsistent Butteraugli 3-norm output")
             raw_rows.extend(rows)
-            image_winners = list(report_budgets(rows, image, variants, args.bpp, metric))
+            image_winners = list(report_budgets(rows, image, variants, args.bpp, metric, metrics))
             if args.keep_winners:
                 save_winners(path, image_winners, rows, variants, scratch, args.timeout)
             selected.extend(image_winners)
@@ -405,6 +501,7 @@ def benchmark(args):
         "variants": [vars(v) for v in variants], "qualities": args.q, "budgets_bpp": args.bpp,
         "edges": args.edges, "runs": args.runs, "timeout_seconds": args.timeout,
         "metrics": metrics, "rank_metric": metric, "profile": args.profile, "hotspots": args.hotspots,
+        "regions": args.regions, "packages": versions, "cvvdp_display": args.display if args.cvvdp else None,
         "refine_radius": args.refine_radius, "keep_winners": args.keep_winners,
     }
     (args.out_dir / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
@@ -425,8 +522,13 @@ def main():
         parser.add_argument(f"--{name}", default=name)
     parser.add_argument("--butteraugli", help="path to a PNG-pair Butteraugli CLI (lower is better)")
     parser.add_argument("--hotspots", action="store_true", help="compare Butteraugli peak blocks to ours at equal q")
+    parser.add_argument("--regions", action="store_true", help="measure BA tails and worst sliding windows (NumPy)")
+    parser.add_argument("--cvvdp", action="store_true", help="measure ColorVideoVDP on CPU (cvvdp)")
+    parser.add_argument("--display", default="standard_fhd", help="ColorVideoVDP display profile")
+    parser.add_argument("--iw-ssim", action="store_true", help="measure IW-SSIM on CPU (piq)")
     parser.add_argument("--ssimulacra2", help="path to a PNG-pair SSIMULACRA2 CLI (higher is better)")
-    parser.add_argument("--rank", choices=("psnr_rgb_db", "butteraugli", "ssimulacra2"))
+    parser.add_argument("--rank", choices=("psnr_rgb_db", "butteraugli", "butteraugli_3norm",
+                                          "ssimulacra2", "cvvdp", "iw_ssim", *REGIONS))
     parser.add_argument("--sharp-reference", action="store_true", help="also measure cwebp -sharp_yuv")
     parser.add_argument("--variant", action="append", default=[], metavar="NAME=FLAGS")
     parser.add_argument("--reference-methods", type=int, nargs="+", choices=range(7), default=[4],
@@ -446,7 +548,7 @@ def main():
     parser.add_argument("--profile", action="store_true", help="run a separate profiled encode per local sample")
     try:
         benchmark(parser.parse_args())
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, ImportError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"error: {error}\n")
 
 

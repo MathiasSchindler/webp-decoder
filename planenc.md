@@ -630,6 +630,14 @@ losses over 0.5 S2, 0.05 Butteraugli or 0.05 dB PSNR with denser curves
 and matched-size crops. Require no confirmed breaches on independent data.
 Retain explicit overrides and check both automatic and fallback paths.
 
+Use the [perceptual promotion screen](quality.md#perceptual-diagnostics-and-promotion-screen)
+to separate peak-only warnings from regional damage and compare pooled
+Butteraugli with S2, CVVDP and IW-SSIM. A peak warning calls for review,
+not a veto by itself. The [matched-size follow-up](quality.md#matched-size-follow-up-for-r27-r37)
+found a regional `confident` loss on 19558290 q7 and mixed results for
+finer-only spectral protection at 49865268 q20. Inspect those regions
+before further tuning. R34/R37 still need independent switched scenes.
+
 ### R27 - Perceptually informed deblocking
 
 The [initial filter and scale tests][cycle3] and [follow-up screens][trials]

@@ -34,8 +34,11 @@ include native Windows ARM64 builds. These score the original prepared
 RGB8 PNG and a lossless PNG of the oracle's output. They are benchmark
 tools only, not encoder dependencies. RGB PSNR uses ImageMagick.
 `--rank` chooses the budget-selection metric; the default prefers
-SSIMULACRA2, then Butteraugli, then PSNR. Higher is better except for
-Butteraugli (use its primary distance, not its secondary 3-norm).
+SSIMULACRA2, then Butteraugli peak, then PSNR. Higher is better except for
+all Butteraugli distances. The libjxl secondary `3-norm:` is recorded
+separately as `butteraugli_3norm` when present, not substituted for peak.
+Scalar-only Butteraugli tools still work. `--rank butteraugli_3norm`
+requires the secondary output. Budget winners carry all measured scores.
 Keep metric versions fixed within a comparison; the upstream Butteraugli
 results are not a replacement for the historical guardrail's scores.
 
@@ -45,7 +48,172 @@ results are not a replacement for the historical guardrail's scores.
 | `budgets.csv` | Best measured file **at or below** each budget per configuration, utilization, and an explicit `unreachable` status where no point fits |
 | `curves.csv` | Each variant against `ours`: matched-log-rate score change and matched-score byte change from non-dominated points; intervals and missing overlap are explicit |
 | `profile.csv` | Optional stage and sample counters from a separate encode checked against the timed output |
-| `run.json` | Scene split, machine, settings, and tool paths and SHA-256 hashes |
+| `run.json` | Scene split, machine, settings, tool paths and SHA-256 hashes, optional package versions and display |
+
+### Perceptual diagnostics and promotion screen
+
+No additional dependencies are needed for the ordinary benchmark or
+the review script. For `--regions` install NumPy; for `--cvvdp` and
+`--iw-ssim` use an isolated Python with compatible PyTorch wheels.
+Tested with x64 CPython 3.12 on Windows ARM64:
+
+```sh
+python -m pip install numpy==1.26.4 torch==2.6.0 torchvision==0.21.0 cvvdp==0.5.7 piq==0.8.0
+python scripts/benchmark_encoder.py --split validation --edges 896 \
+  --q 20 40 60 75 90 --runs 1 --timeout 45 \
+  --variant 'confident=--photo-trial confident' \
+  --variant 'adaptive-band=--photo-trial adaptive-band' \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2 \
+  --regions --hotspots --cvvdp --display standard_fhd --iw-ssim \
+  --out-dir build/test-artifacts/iqa-validation
+python scripts/review_encoder.py build/test-artifacts/iqa-validation \
+  --out-dir build/test-artifacts/iqa-validation/screen
+```
+
+These optional offline metrics run in-process on CPU outside encode timing.
+`--timeout` covers each external command, not Python tensor operations.
+ColorVideoVDP (`cvvdp`, JOD) and PIQ's `iw_ssim` take the unresized test
+and reference RGB8 pixels normalized to [0,1]. PIQ converts to luma;
+use images large enough for its five scales (short side >=161). Only
+compare the same versions and CVVDP display profile. Set `--rank cvvdp`
+or `--rank iw_ssim` explicitly to optimize a budget for one of them.
+
+`--regions` needs a Butteraugli CLI supporting `--rawdistmap`. It reports
+nearest-rank P99 and P99.9 (`butteraugli_p99`, `butteraugli_p999`) plus
+the largest mean distance over **all** sliding 8, 16 and 32 pixel squares
+(`butteraugli_worst8`, `butteraugli_worst16`, `butteraugli_worst32`).
+Use the full available extent on axes shorter than the window. Combine
+with `--hotspots` to also count the percentage of map pixels worsening
+or improving by more than .35 versus `ours` at the same q. These are
+diagnostics, not just-noticeable differences. For refinement omit
+`--hotspots`; the absolute regional scores still work.
+
+The [review script](scripts/review_encoder.py) compares each variant
+against `ours` (override with e.g. `--baseline pair`). It excludes inputs
+identical throughout the grid, collapses repeated input hashes and
+keeps the splits separate. Results describe **changed inputs**, not the
+expected gain on an arbitrary photograph.
+
+* `matches.csv`: nearest measured trial file per baseline grid point,
+  breaking size ties by q proximity then lower q. Only matches within
+  +/-1% get score deltas. Larger misses remain listed. This is not a
+  strict byte cap; use `budgets.csv` for that. Matching can reuse a file.
+* `intervals.csv`: trial minus baseline in native units. `curve` uses
+  each metric's non-dominated frontier over common log-bytes; `matched`
+  averages actual matched deltas within each input. Both average sizes
+  within `scene_group` (falling back to scene ID), then report equal-weight
+  scene mean, median, min, max and a 95% percentile interval for the mean
+  from 5,000 original-scene bootstrap draws (seed 37). No interval for a
+  single scene. Check scene counts; non-overlapping curves are excluded.
+* `review.csv`: preliminary quality screen. Require six changed scenes
+  with curves for each of S2 and 3-norm. Both intervals strictly worse
+  means regression; matched peak or regional increases above .35 trigger
+  inspection, not an automatic rejection. Regional flags compare worst
+  window scores, not necessarily the same location. A candidate needs
+  both curve intervals strictly better, regional diagnostics, >=50%
+  matching coverage, six matched scenes per primary metric and no
+  opposing matched mean or clear CVVDP/IW-SSIM curve loss.
+
+These thresholds are engineering choices, not statistical guarantees.
+Small samples, selecting among multiple trials, and revisiting known
+splits can overstate certainty. Freeze a candidate and repeat on fresh
+originals, inspect flagged regions at normal size and magnified, compare
+actual caps, and separately verify native latency, memory and decoder
+parity before changing defaults. No weighted composite or automatic promotion.
+
+### Photographic reevaluation
+
+At edge 896 with the above q grid, `confirm` also included `gradient-stable`,
+`detail-tie` and `low-band`. `lowkey` used q6/20/40/60/75/90 and
+`directional-edges`, `directional-pair`, `directional-tight` and
+`directional-retain`. All runs included cwebp m4, S2, peak, pooled BA
+and regions. CVVDP and IW-SSIM were measured on validation and a separate
+q20/40 pair/retain replay of both flowers. One timing sample per encode:
+quality only. Means below are matched-log-rate changes on changed scenes.
+
+| Split / trial | Scenes | S2 | BA 3-norm | Actual matches | Screen |
+|---|---:|---:|---:|---:|---|
+| confirm / gradient-stable | 8 | +.431 | +.00008 | 40/40 | Inconclusive |
+| confirm / detail-tie | 7 | +.424 | -.00177 | 35/35 | Inconclusive |
+| confirm / confident | 6 | +.245 | -.00114 | 30/30 | Candidate |
+| confirm / adaptive-band | 8 | +.252 | -.01536 | 17/40 | Peak review |
+| confirm / low-band | 8 | +.085 | -.00687 | 5/40 | Inconclusive |
+| validation / confident | 3 | +.070 | +.00036 | 15/15 | Too few scenes |
+| validation / adaptive-band | 6 | +.239 | -.01608 | 13/30 | Regional review |
+| lowkey / edges | 5 | +3.166 | -.24192 | 10/30 | Too few scenes |
+| lowkey / pair | 5 | +3.390 | -.25629 | 11/30 | Too few scenes |
+| lowkey / tight | 5 | +3.197 | -.24565 | 11/30 | Too few scenes |
+| lowkey / retain | 5 | +3.385 | -.25628 | 11/30 | Too few scenes |
+
+For `adaptive-band`, validation mean CVVDP +.02076 and IW-SSIM +.000441
+agree with S2 (+.239, 95% CI +.079 to +.405) and BA 3-norm (-.01608,
+CI -.01988 to -.01229). At 467113 q90 peak rose .355 while all three
+worst-window scores improved. At 49865268 q20 peak rose 1.107 and worst
+8x8 rose .447; inspect this before expanding trials. For `retain` versus
+`pair`, all 30 lowkey targets matched. Mean real-file S2 -.0021 and
+3-norm -.00029 both had intervals spanning zero. Fritillaria q20 worst
+8x8 rose .394 but worst 32x32 only .00067. No default changes.
+
+### Matched-size follow-up for R27-R37
+
+Reused existing images only. These are repeated screens, not independent
+confirmation. Deltas are trial minus default, aggregated by original scene
+among scenes with changed output. Positive S2 and negative Butteraugli
+3-norm are better. Curve results use common log-rate support; matched
+results use actual files within 1% and exclude unmatched targets.
+
+**R27-R29 (`confident`).** At 896px, 57 images from training, tuning,
+evaluation, validation, holdout, fog and confirm gave these curve means:
+
+| Grid | Changed scenes | S2 (95% scene interval) | BA 3-norm (95% scene interval) |
+|---|---:|---:|---:|
+| q20/25/40/50/60/75/90 | 38 | +.147 [+.104,+.192] | -.00012 [-.00046,+.00022] |
+| every q1-24 | 38 | +.355 [+.266,+.453] | -.00606 [-.00852,-.00396] |
+| 1920px instead, q6/15/20/25/40/60/75 | 13 | +.250 [+.140,+.376] | -.00331 [-.00564,-.00123] |
+
+The 1920px subset (22 evaluation, validation, holdout and confirm images)
+passed with 91/91 matches and no warnings. Different grids and scene
+mixes do not establish a resolution threshold. All 1,368 low-q comparisons
+had identical byte counts. Eight peak warnings included one regional
+warning: confirm 19558290 q7, 2,736 bytes, peak 7.228 to 8.266 (moved
+from 442,310 to 254,320), worst 8x8 +.380, 3-norm +.0157. S2 +.604,
+CVVDP +.0102 and IW-SSIM +.00066 favored the trial overall. Training
+29390726 q10 also split the metrics (peak +.382, worst 8x8 +.243,
+CVVDP +.0058, IW-SSIM +.00021); requiring no sampled SSE loss and a
+minimum candidate level of 15 reproduced that peak. Inspect these crops
+before changing the policy. Four rotated warm repeats on validation and
+confirm at 896px q6/15/20 (168 pairs) gave median wall/cycle/peak
+working-set ratios 1.015/1.011/1.000.
+
+**R30.** On 14 confirm and validation images at 896px q20/40/60/75/90,
+`adaptive-band` matched 30/70 targets (S2 +.392, 3-norm -.0211).
+Protecting only the finer segment matched 44/70 (+.229, -.0128);
+milder protection matched 59/70 (+.187, -.0136). These are different
+subsets. At 49865268 q20 the finer-only probe removed the worst-8x8
+warning but lost .0083 CVVDP and .00042 IW-SSIM versus default, whereas
+adaptive gained .0074 and .00065. Finer-only also raised the peak .395
+on 44822854 q20; mild raised worst 8x8 .560 on 603500 q20.
+
+**R34/R37.** On 18 previously switched 896px dark scenes, start from
+q6/15/20/25/40/50/75/90 and step trial quality toward each target size
+until crossing or reaching q2/100. This is not an exhaustive search.
+
+| Trial | Matches | Matched S2 | Matched BA 3-norm | Peak / regional warnings |
+|---|---:|---:|---:|---:|
+| `directional-pair` | 107/144 | +3.834 | -.2642 | 4 / 0 |
+| `directional-retain` | 106/144 | +3.852 | -.2652 | 3 / 0 |
+| Retain plus adaptive band (probe) | 103/144 | +3.987 | -.2797 | 3 / 1 |
+
+Pair improved to 107 matches from 20 on the sparse grid. All four peak
+warnings improved S2 and 3-norm, including 68178433 q20 vs q19 and q40
+vs q40. The combined probe worsened Alleyway q6 vs q4 worst 8x8 by .583.
+Comparing retain directly against pair on the original grid (112/112
+matches on 14 changed scenes), S2 +.0012 and 3-norm -.00044 both had
+intervals spanning zero, with one peak and one regional warning. Do not
+infer an incremental gain by subtracting the table rows. Keep these
+trials opt-in; the spectral variants and combination were scratch probes.
+
+### Reading rate and timing reports
 
 `ours-envelope` selects across our tested flags and quality values. Its
 `grid_encode_ns` is the sum of candidate median encode times, not an

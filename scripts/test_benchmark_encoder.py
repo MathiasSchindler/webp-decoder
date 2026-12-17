@@ -1,13 +1,60 @@
 from pathlib import Path
+from importlib.util import find_spec
 import struct
 import tempfile
 import unittest
 
-from benchmark_encoder import Variant, distance_map, hotspot, report_budgets, report_curves, refinement_qualities, score
+from benchmark_encoder import (Variant, budget_winners, butteraugli_scores, distance_map, hotspot, regions,
+                              report_budgets, report_curves, refinement_qualities, score)
+from review_encoder import compare, scene_intervals
 from train_encoder_shortlist import decisions, summarize
 
 
 class BenchmarkReportTests(unittest.TestCase):
+    def test_secondary_distance_is_optional_and_minimized(self):
+        self.assertEqual(butteraugli_scores(b"2.5\n"), {"butteraugli": 2.5})
+        both = butteraugli_scores(b"3.25\r\n3-norm: 1.5\r\n")
+        self.assertEqual(both, {"butteraugli": 3.25, "butteraugli_3norm": 1.5})
+        with self.assertRaises(RuntimeError):
+            butteraugli_scores(b"3.25\n3-norm: nan\n")
+        rows = [dict(both, q=10, bytes=100), dict(both, q=20, bytes=110, butteraugli_3norm=1.4)]
+        self.assertEqual(budget_winners(rows, 110, "butteraugli_3norm")["q"], 20)
+
+    @unittest.skipUnless(find_spec("numpy"), "regional diagnostics require numpy")
+    def test_region_straddles_boundaries_and_clips_small_images(self):
+        pixels = [float(4 <= x < 12 and 3 <= y < 11) for y in range(12) for x in range(16)]
+        result = regions(pixels, 16, 12, [0] * len(pixels))
+        self.assertEqual(result["butteraugli_worst8"], 1)
+        self.assertAlmostEqual(result["butteraugli_worst32"], 1 / 3)
+        self.assertAlmostEqual(result["worse_area_pct"], 100 / 3)
+        result = regions(list(range(1000)), 40, 25)
+        self.assertEqual((result["butteraugli_p99"], result["butteraugli_p999"]), (989, 998))
+
+    def test_bootstrap_counts_originals_not_resizes(self):
+        groups = {"a": [1, 3, 5], "b": [-1]}
+        result = scene_intervals(groups)
+        self.assertEqual((result["scenes"], result["mean"]), (2, 1))
+        self.assertEqual(result, scene_intervals({"b": [-1], "a": [3]}))
+        self.assertEqual((result["ci_low"], result["ci_high"]), (-1, 3))
+
+    def test_screen_separates_peak_flags_from_regions_and_size_misses(self):
+        metrics = ["ssimulacra2", "butteraugli", "butteraugli_3norm", "butteraugli_worst16"]
+
+        def screen(peak=0, regional=0, gap=0):
+            def rows(scene, variant):
+                return [dict(scene=scene, scene_group=scene, input_sha256=scene, edge=896, phase="grid", q=q,
+                             webp_sha256=variant, bytes=q * 10 + gap * variant, ssimulacra2=q + 2 * variant,
+                             butteraugli=5 - q / 10 + peak * variant, butteraugli_3norm=4 - q / 10 - variant,
+                             butteraugli_worst16=5 - q / 10 + regional * variant) for q in (10, 20)]
+            inputs = {i: {"ours": rows(i, 0), "trial": rows(i, 1)} for i in range(6)}
+            return compare(inputs, "ours", "trial", metrics)[0]
+
+        self.assertEqual(screen()["status"], "candidate")
+        self.assertEqual(screen(peak=.4)["status"], "peak-review")
+        self.assertEqual(screen(regional=.4)["status"], "regional-review")
+        self.assertEqual(screen(gap=3)["status"], "insufficient-coverage")
+        self.assertEqual(screen(gap=1)["matched"], 12)
+
     def test_distance_map_rejects_mismatched_or_invalid_pixels(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "map.pfm"
