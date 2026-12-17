@@ -43,6 +43,7 @@ results are not a replacement for the historical guardrail's scores.
 |---|---|
 | `samples.csv` | Actual size, file hash, scores, and warm, interleaved encode-only CLI timing for every sampled quality and configuration |
 | `budgets.csv` | Best measured file **at or below** each budget per configuration, utilization, and an explicit `unreachable` status where no point fits |
+| `curves.csv` | Each variant against `ours`: matched-log-rate score change and matched-score byte change from non-dominated points; intervals and missing overlap are explicit |
 | `profile.csv` | Optional stage and sample counters from a separate encode checked against the timed output |
 | `run.json` | Scene split, machine, settings, and tool paths and SHA-256 hashes |
 
@@ -54,6 +55,29 @@ files and leave unused bytes; inspect utilization and rerun a denser
 compare emulated `cwebp` times against native encoder times as a speed
 claim. Inspect worst cases and disagreement between perceptual metrics,
 not just the aggregate score.
+
+Use `--refine-radius 2` to probe nearby integer quality values around
+the best and the closest-size grid samples for each cap. This adds a
+bounded number of candidates without assuming monotonic size or score.
+`--keep-winners` replays each winning encode, checks its hash and strict
+byte cap, and saves it with a relative path in `budgets.csv`. To measure
+a previous native build under the same conditions, use
+`--baseline-encoder`; it is not included in the candidate envelope.
+
+### Fit and inspect an encoder shortlist
+
+```sh
+python scripts/train_encoder_shortlist.py --out-dir build/test-artifacts/shortlist
+```
+
+`--rdo-trace` logs the ten SATD scores and their exhaustive RDO costs for
+sampled B_PRED blocks, with pass, macroblock, block position, and
+qindex. The fit script chooses a SATD gap on the tuning scenes only,
+then compares recall, regret, and candidate count against a fixed-six
+SATD shortlist on the evaluation scenes. The trace pass is not suitable
+for timing. Try the fitted threshold using `--rdo-shortlist-gap N` in
+regular, untraced encodes. If quality is high (qindex below 12), the
+shortlist falls back to exhaustive search.
 
 ### December 2026 pilot at 896 pixels
 

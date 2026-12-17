@@ -235,13 +235,21 @@ def check_token_schedule(small, large, encoder, scratch):
 
 def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
     a, b = scratch / "rdo-trial.webp", scratch / "rdo-trial-repeat.webp"
-    for opts in (("--trellis",), ("--trellis-i16",), ("--trellis-uv",), ("--rdo-reuse",)):
+    for opts in (("--trellis",), ("--trellis-i16",), ("--trellis-uv",), ("--rdo-reuse",),
+                 ("--trellis", "--trellis-fast"), ("--chroma-sharp",), ("--segmentation-detail",),
+                 ("--rdo-lookahead", "2"), ("--rdo-lookahead", "4"), ("--rdo-shortlist-gap", "120")):
         run(encoder, "--q", "35", *opts, png, a)
         run(encoder, "--q", "35", *opts, png, b)
         require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")
         compare_oracle(a, width, height, decoder, dwebp, scratch / "trial.ppm", scratch / "trial-ref.ppm",
                        source=png)
-    print(f"RDO trials passed ({png.name}): trellis and shortlist reuse match the reference decoder")
+    run(encoder, "--q", "35", png, a)
+    _, trace = run(encoder, "--q", "35", "--rdo-trace", png, b)
+    rows = trace.splitlines()
+    require(len(rows) > 1 and rows[0].startswith(b"pass,mb,block,qindex,satd0,") and
+            all(len(row.split(b",")) == 24 for row in rows), "invalid exhaustive candidate trace")
+    require(a.read_bytes() == b.read_bytes(), "RDO tracing changed WebP bytes")
+    print(f"RDO trials passed ({png.name}): deterministic options, reference parity, and trace parity")
 
 
 def check_i16_neighbours(decoder, encoder, scratch):
@@ -271,6 +279,8 @@ def check_i16_neighbours(decoder, encoder, scratch):
             encoded = webp.read_bytes()
             require(baseline is None or encoded == baseline, "PNG compression mode changed WebP bytes")
             baseline = encoded
+    run(encoder, "--q", "65", "--no-loopfilter", "--mode", "dc", "--chroma-sharp", png, webp)
+    require(webp.read_bytes() == baseline, "chroma pre-emphasis changed a uniform neutral input")
     print("I16 neighbour check passed for a flat four-macroblock image; PNG block types encode identically")
 
 

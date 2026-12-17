@@ -108,9 +108,73 @@ def budget_winners(samples, budget, metric):
     return max(feasible, key=lambda row: (sign * row[metric], -row["bytes"], -row["q"]), default=None)
 
 
+def refinement_qualities(samples, budgets, metric, radius):
+    seen = {row["q"] for row in samples}
+    for budget in budgets:
+        closest = min(samples, key=lambda row: (abs(row["bytes"] - budget), row["q"]))
+        best = budget_winners(samples, budget, metric) or closest
+        for center in (closest["q"], best["q"]):
+            for q in range(max(0, center - radius), min(100, center + radius) + 1):
+                if q not in seen:
+                    seen.add(q)
+                    yield q
+
+
+def frontier(samples, metric):
+    sign = -1 if metric == "butteraugli" else 1
+    points = sorted((math.log(row["bytes"]), -sign * row[metric]) for row in samples
+                    if math.isfinite(row[metric]))
+    result = []
+    for rate, negative_score in points:
+        if not result or (rate > result[-1][0] and -negative_score > result[-1][1]):
+            result.append((rate, -negative_score))
+    return result
+
+
+def curve_difference(a, b):
+    if len(a) < 2 or len(b) < 2:
+        return None, None, None
+    lo, hi = max(a[0][0], b[0][0]), min(a[-1][0], b[-1][0])
+    if hi <= lo:
+        return None, None, None
+    xs = sorted({lo, hi} | {x for x, _ in a + b if lo < x < hi})
+
+    def interpolate(points, x):
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            if x0 <= x <= x1:
+                return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+        raise ValueError(f"{x} outside measured interval")
+
+    gaps = [interpolate(b, x) - interpolate(a, x) for x in xs]
+    return (sum((x1 - x0) * (g0 + g1) / 2 for x0, x1, g0, g1
+                in zip(xs, xs[1:], gaps, gaps[1:])) / (hi - lo), lo, hi)
+
+
+def report_curves(samples, image, variants, metrics):
+    for metric in metrics:
+        base = frontier([r for r in samples if r["variant"] == "ours"], metric)
+        for v in variants:
+            if v.name == "ours":
+                continue
+            trial = frontier([r for r in samples if r["variant"] == v.name], metric)
+            delta, rate_lo, rate_hi = curve_difference(base, trial)
+            rate, score_lo, score_hi = curve_difference([(y, x) for x, y in base], [(y, x) for x, y in trial])
+            sign = -1 if metric == "butteraugli" else 1
+            yield {**image, "baseline": "ours", "variant": v.name, "metric": metric,
+                   "score_delta": None if delta is None else sign * delta,
+                   "rate_lo_bytes": None if rate_lo is None else math.exp(rate_lo),
+                   "rate_hi_bytes": None if rate_hi is None else math.exp(rate_hi),
+                   "bytes_delta_pct": None if rate is None else 100 * math.expm1(rate),
+                   "score_lo": None if score_lo is None else min(sign * score_lo, sign * score_hi),
+                   "score_hi": None if score_hi is None else max(sign * score_lo, sign * score_hi),
+                   "status": "ok" if delta is not None and rate is not None else "partial" if
+                   delta is not None or rate is not None else "no-overlap"}
+
+
 def report_budgets(samples, image, variants, budgets, metric):
     by_variant = {v.name: [row for row in samples if row["variant"] == v.name] for v in variants}
-    by_variant["ours-envelope"] = [row for v in variants if not v.reference for row in by_variant[v.name]]
+    by_variant["ours-envelope"] = [row for v in variants if not v.reference and v.name != "previous"
+                                   for row in by_variant[v.name]]
     for bpp in budgets:
         budget = int(image["width"] * image["height"] * bpp / 8)
         require(budget > 0, f"{bpp} bpp rounds to an empty byte budget")
@@ -129,7 +193,7 @@ def report_budgets(samples, image, variants, budgets, metric):
             yield row
 
 
-def measure_image(path, image, variants, tools, args, scratch):
+def measure_image(path, image, variants, tools, args, scratch, metric):
     reference = scratch / "reference.ppm"
     decoded = scratch / "decoded.ppm"
     decoded_png = scratch / "decoded.png"
@@ -139,11 +203,16 @@ def measure_image(path, image, variants, tools, args, scratch):
     files = {v.name: scratch / f"{v.name}.webp" for v in variants}
     for v in variants:
         run(v.command(args.q[0], path, files[v.name]), args.timeout)
-    for q in args.q:
-        timings = {v.name: [] for v in variants}
+    grid_samples = []
+    grid_count = len(args.q)
+    tasks = [(q, variants) for q in args.q]
+    budget_bytes = [int(width * height * bpp / 8) for bpp in args.bpp]
+    for index, (q, active) in enumerate(tasks):
+        timings = {v.name: [] for v in active}
         hashes = {}
         for i in range(args.runs):
-            for v in variants[i % len(variants):] + variants[:i % len(variants)]:
+            offset = i % len(active)
+            for v in active[offset:] + active[:offset]:
                 output = files[v.name]
                 output.unlink(missing_ok=True)
                 start = time.perf_counter_ns()
@@ -151,7 +220,7 @@ def measure_image(path, image, variants, tools, args, scratch):
                 timings[v.name].append(time.perf_counter_ns() - start)
                 digest = sha256_file(output)
                 require(hashes.setdefault(v.name, digest) == digest, f"{path}: {v.name} q{q} is not deterministic")
-        for v in variants:
+        for v in active:
             output = files[v.name]
             data = accept_webp(output)
             run([tools["dwebp"], "-quiet", output, "-ppm", "-o", decoded], args.timeout)
@@ -177,10 +246,20 @@ def measure_image(path, image, variants, tools, args, scratch):
                 require(profile and all(row["unit"] in ("ns", "count") and int(row["value"]) >= 0
                                         for row in profile), "invalid encoder profile")
             ns = timings[v.name]
-            yield ({**image, "variant": v.name, "q": q, "bytes": len(data),
+            row = {**image, "variant": v.name, "q": q, "bytes": len(data),
                     "bpp": 8 * len(data) / (width * height), "webp_sha256": hashes[v.name],
                     "encode_median_ns": int(statistics.median(ns)), "encode_min_ns": min(ns),
-                    "encode_max_ns": max(ns), **measured}, profile)
+                    "encode_max_ns": max(ns), "phase": "grid" if index < grid_count else "refine", **measured}
+            if index < grid_count:
+                grid_samples.append(row)
+            yield row, profile
+        if index + 1 == grid_count and args.refine_radius:
+            probes = {}
+            for v in variants:
+                own = [r for r in grid_samples if r["variant"] == v.name]
+                for probe in refinement_qualities(own, budget_bytes, metric, args.refine_radius):
+                    probes.setdefault(probe, []).append(v)
+            tasks.extend(sorted(probes.items()))
 
 
 def write_csv(path, rows):
@@ -191,20 +270,40 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def save_winners(path, selected, samples, variants, scratch, timeout):
+    configs = {variant.name: variant for variant in variants}
+    hashes = {(row["variant"], row["q"]): row["webp_sha256"] for row in samples}
+    dest = scratch / "winners" / path.stem
+    for i, row in enumerate(selected):
+        if row["status"] != "ok":
+            continue
+        dest.mkdir(parents=True, exist_ok=True)
+        name, q = row["winner_variant"], row["q"]
+        output = dest / f"{i:02d}-{row['selection']}.webp"
+        run(configs[name].command(q, path, output), timeout)
+        require(output.stat().st_size <= row["budget_bytes"] and sha256_file(output) == hashes[name, q],
+                f"{path}: selected candidate changed on replay")
+        row["winner_file"] = output.relative_to(scratch).as_posix()
+
+
 def benchmark(args):
     require(not args.out_dir.exists(), "use a new --out-dir to avoid overwriting a run")
     require(len(set(args.q)) == len(args.q) and all(0 <= q <= 100 for q in args.q),
             "quality values must be distinct integers from 0 to 100")
     require(len(set(args.edges)) == len(args.edges), "edge values must be distinct")
+    require(0 <= args.refine_radius <= 10, "--refine-radius must be from 0 to 10")
     require(all(math.isfinite(bpp) and bpp > 0 for bpp in args.bpp), "bpp budgets must be positive and finite")
     require(math.isfinite(args.timeout) and args.timeout > 0 and args.runs > 0, "positive --runs and --timeout required")
     tools = {name: executable(getattr(args, name)) for name in
-             ("encoder", "decoder", "magick", "cwebp", "dwebp", "butteraugli", "ssimulacra2") if getattr(args, name)}
+             ("encoder", "baseline_encoder", "decoder", "magick", "cwebp", "dwebp", "butteraugli", "ssimulacra2")
+             if getattr(args, name)}
     variants = [Variant("ours", tools["encoder"], ())]
+    if "baseline_encoder" in tools:
+        variants.append(Variant("previous", tools["baseline_encoder"], ()))
     for setting in args.variant:
         name, sep, options = setting.partition("=")
         require(sep and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name), "use --variant NAME='FLAGS'")
-        require(name not in {v.name for v in variants} | {"cwebp", "cwebp-sharp", "ours-envelope"},
+        require(name not in {v.name for v in variants} | {"previous", "cwebp", "cwebp-sharp", "ours-envelope"},
                 f"duplicate or reserved variant name: {name}")
         flags = tuple(shlex.split(options))
         require(flags and "--q" not in flags and "--profile" not in flags, "variants must not set --q or --profile")
@@ -217,20 +316,27 @@ def benchmark(args):
     metric = args.rank or metrics[-1]
     require(metric in metrics, f"{metric}: specify its metric executable before selecting it")
     photos = list(inputs(args.split, args.corpus_dir, args.edges))
-    raw_rows, selected, profiles = [], [], []
+    raw_rows, selected, curves, profiles = [], [], [], []
     with tempfile.TemporaryDirectory(prefix="webp-encoder-") as directory:
         scratch = Path(directory)
         for path, image in photos:
             rows = []
-            for row, profile in measure_image(path, image, variants, tools, args, scratch):
+            for row, profile in measure_image(path, image, variants, tools, args, scratch, metric):
                 rows.append(row)
                 profiles.extend({**image, "variant": row["variant"], "q": row["q"], **r} for r in profile)
             raw_rows.extend(rows)
-            selected.extend(report_budgets(rows, image, variants, args.bpp, metric))
+            image_winners = list(report_budgets(rows, image, variants, args.bpp, metric))
+            if args.keep_winners:
+                save_winners(path, image_winners, rows, variants, scratch, args.timeout)
+            selected.extend(image_winners)
+            curves.extend(report_curves(rows, image, variants, metrics))
             print(f"{path.name}: verified {len(rows)} encodes", flush=True)
-    args.out_dir.mkdir(parents=True)
+        args.out_dir.mkdir(parents=True)
+        if (scratch / "winners").exists():
+            shutil.move(scratch / "winners", args.out_dir / "winners")
     write_csv(args.out_dir / "samples.csv", raw_rows)
     write_csv(args.out_dir / "budgets.csv", selected)
+    write_csv(args.out_dir / "curves.csv", curves)
     if profiles:
         write_csv(args.out_dir / "profile.csv", profiles)
     manifest, _ = corpus_paths(args.split)
@@ -241,6 +347,7 @@ def benchmark(args):
         "variants": [vars(v) for v in variants], "qualities": args.q, "budgets_bpp": args.bpp,
         "edges": args.edges, "runs": args.runs, "timeout_seconds": args.timeout,
         "metrics": metrics, "rank_metric": metric, "profile": args.profile,
+        "refine_radius": args.refine_radius, "keep_winners": args.keep_winners,
     }
     (args.out_dir / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {len(raw_rows)} samples and {len(selected)} budget rows to {args.out_dir}")
@@ -255,6 +362,7 @@ def main():
         suffix = ".exe"
     for name in ("encoder", "decoder"):
         parser.add_argument(f"--{name}", default=build / (name + suffix))
+    parser.add_argument("--baseline-encoder", help="also measure another native build with default settings")
     for name in ("magick", "cwebp", "dwebp"):
         parser.add_argument(f"--{name}", default=name)
     parser.add_argument("--butteraugli", help="path to a PNG-pair Butteraugli CLI (lower is better)")
@@ -268,6 +376,9 @@ def main():
     parser.add_argument("--edges", type=int, nargs="+", default=[896])
     parser.add_argument("--q", type=int, nargs="+", default=[25, 40, 55, 70, 85])
     parser.add_argument("--bpp", type=float, nargs="+", default=[0.35, 0.65, 1.2])
+    parser.add_argument("--refine-radius", type=int, default=0,
+                        help="also test nearby quality values around the best and closest samples per cap")
+    parser.add_argument("--keep-winners", action="store_true", help="save byte-verified winning WebP files")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=30, help="timeout in seconds for each subprocess")
     parser.add_argument("--profile", action="store_true", help="run a separate profiled encode per local sample")

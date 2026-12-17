@@ -97,9 +97,13 @@ for 4/8 partitions at 4,096 macroblocks or more. The default is one
 partition and serial writing.
 
 `--trellis`, `--trellis-i16`, and `--trellis-uv` run independent AC
-coefficient trials with dry-run `bpred-rdo`. `--rdo-reuse` is an experimental
-shortlist for the adaptive second pass. Use `--profile` to report encoder
-stage timings as CSV on stderr without changing the WebP output.
+coefficient trials with dry-run `bpred-rdo`; add `--trellis-fast` to
+skip blocks with fewer than two nonzero AC coefficients. Experimental
+alternatives include `--chroma-sharp` for 4:2:0 pre-emphasis,
+`--segmentation-detail` for chroma-aware bit allocation, and
+`--rdo-lookahead 2|4` for horizontal block-pair search. None is enabled
+by default. Use `--profile` to report encoder stage timings as CSV on
+stderr without changing the WebP output.
 
 ## Further reading
 

@@ -173,6 +173,53 @@ int enc_yuv420_from_rgb_libwebp(const uint8_t* rgb,
 	return 0;
 }
 
+static void sharpen_chroma(uint8_t* plane, uint8_t* input, uint32_t width, uint32_t height) {
+	memcpy(input, plane, (size_t)width * height);
+	for (uint32_t y = 0; y < height; y++) {
+		const uint8_t* row = input + (size_t)y * width;
+		const uint8_t* top = y ? row - width : row;
+		const uint8_t* bottom = y + 1 < height ? row + width : row;
+		for (uint32_t x = 0; x < width; x++) {
+			const uint32_t l = x ? x - 1 : x;
+			const uint32_t r = x + 1 < width ? x + 1 : x;
+			// Average of the decoder's 3:1 bilinear phases over each 2x2 cell
+			// gives a separable [1 6 1]/8 blur. Undo part of it in one step.
+			const int blurred = (top[l] + top[r] + bottom[l] + bottom[r] +
+			                     6 * (top[x] + bottom[x] + row[l] + row[r]) +
+			                     36 * row[x] + 32) >> 6;
+			int correction = (row[x] - blurred) / 2;
+			if (correction < -12) correction = -12;
+			if (correction > 12) correction = 12;
+			const int value = row[x] + correction;
+			plane[(size_t)y * width + x] = (uint8_t)(value < 16 ? 16 : value > 240 ? 240 : value);
+		}
+	}
+}
+
+int enc_yuv420_sharpen_chroma(EncYuv420Image* img) {
+	if (!img || !img->u || !img->v || img->uv_stride != img->width / 2u + (img->width & 1u) ||
+	    !img->width || !img->height) {
+		errno = EINVAL;
+		return -1;
+	}
+	const uint32_t height = img->height / 2u + (img->height & 1u);
+	const uint32_t width = img->uv_stride;
+	const size_t size = (size_t)width * height;
+	if (size / width != height) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	uint8_t* input = malloc(size);
+	if (!input) {
+		errno = ENOMEM;
+		return -1;
+	}
+	sharpen_chroma(img->u, input, width, height);
+	sharpen_chroma(img->v, input, width, height);
+	free(input);
+	return 0;
+}
+
 void enc_yuv420_free(EncYuv420Image* img) {
 	if (!img) return;
 	free(img->y);

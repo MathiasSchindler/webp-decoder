@@ -1,6 +1,7 @@
 import unittest
 
-from benchmark_encoder import Variant, report_budgets, score
+from benchmark_encoder import Variant, report_budgets, report_curves, refinement_qualities, score
+from train_encoder_shortlist import decisions, summarize
 
 
 class BenchmarkReportTests(unittest.TestCase):
@@ -27,6 +28,33 @@ class BenchmarkReportTests(unittest.TestCase):
         self.assertEqual(score(b"3.25\r\n3-norm: 1.5\r\n", "butteraugli"), 3.25)
         with self.assertRaises(RuntimeError):
             score(b"nan\n", "ssimulacra2")
+
+    def test_refinement_does_not_assume_monotonic_size_or_repeat_qualities(self):
+        rows = [{"q": q, "bytes": size, "ssimulacra2": val} for q, size, val in
+                [(0, 60, 30), (40, 100, 40), (70, 90, 50), (100, 160, 80)]]
+        self.assertEqual(list(refinement_qualities(rows, [45, 98, 98], "ssimulacra2", 1)),
+                         [1, 39, 41, 69, 71])
+
+    def test_curves_report_common_intervals_and_no_overlap(self):
+        rows = [{"variant": tag, "bytes": rate, "butteraugli": score} for tag, rate, score in
+                [("ours", 100, 5), ("ours", 200, 3), ("ours", 400, 1),
+                 ("half", 50, 5), ("half", 100, 3), ("half", 200, 1),
+                 ("outside", 10, 10), ("outside", 20, 9)]]
+        one, two = report_curves(rows, {}, [Variant(name, "", ()) for name in ("ours", "half", "outside")],
+                                 ["butteraugli"])
+        self.assertAlmostEqual(one["score_delta"], -2)
+        self.assertAlmostEqual(one["bytes_delta_pct"], -50)
+        self.assertEqual(two["status"], "no-overlap")
+        self.assertIsNone(two["score_delta"])
+
+    def test_shortlist_regret_and_high_quality_fallback(self):
+        satd = [100, 100, 110, 150, 300, 400, 500, 600, 700, 800]
+        costs = [7, 9, 8, 2, 9, 9, 9, 9, 9, 9]
+        self.assertEqual(decisions(satd, 30, 10), [0, 1, 2])
+        self.assertEqual(decisions(satd, 10, 10), list(range(10)))
+        report = summarize([(30, satd, costs), (10, satd, costs)], 10)
+        self.assertEqual((report["recall"], report["mean_cost_regret"], report["mean_candidates"]),
+                         (0.5, 2.5, 6.5))
 
 
 if __name__ == "__main__":

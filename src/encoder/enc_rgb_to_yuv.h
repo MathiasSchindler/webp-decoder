@@ -40,6 +40,7 @@ int enc_yuv420_from_rgb_libwebp(const uint8_t* rgb,
                                uint32_t rgb_step,
                                EncYuv420Image* out);
 
+int enc_yuv420_sharpen_chroma(EncYuv420Image* img);
 void enc_yuv420_free(EncYuv420Image* img);
 
 #ifdef __cplusplus

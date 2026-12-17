@@ -29,13 +29,32 @@ static uint16_t luma_activity(const EncYuv420Image* yuv, uint32_t x, uint32_t y)
 	return (uint16_t)(energy / (w * h));
 }
 
-int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
+static uint32_t chroma_detail(const EncYuv420Image* yuv, uint32_t x, uint32_t y) {
+	const uint32_t width = (yuv->width + 1u) / 2u, height = (yuv->height + 1u) / 2u;
+	const uint32_t w = width - x < 8u ? width - x : 8u, h = height - y < 8u ? height - y : 8u;
+	uint32_t energy = 0;
+	for (unsigned p = 0; p < 2; p++) {
+		const uint8_t* plane = p ? yuv->v : yuv->u;
+		for (uint32_t r = 0; r < h; r++) {
+			const uint8_t* row = plane + (size_t)(y + r) * yuv->uv_stride + x;
+			for (uint32_t c = 0; c < w; c++) {
+				const int dx = c ? row[c] - row[c - 1] : 0;
+				const int dy = r ? row[c] - (row - yuv->uv_stride)[c] : 0;
+				energy += (uint32_t)(dx * dx + dy * dy);
+			}
+		}
+	}
+	return energy / (4u * w * h);
+}
+
+static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, EncVp8Segmentation* out) {
 	if (!out) {
 		errno = EINVAL;
 		return -1;
 	}
 	*out = (EncVp8Segmentation){0};
-	if (!yuv || !yuv->y || yuv->y_stride < yuv->width || qindex < 0 || qindex > 127) {
+	if (!yuv || !yuv->y || yuv->y_stride < yuv->width || qindex < 0 || qindex > 127 ||
+	    (detail && (!yuv->u || !yuv->v || yuv->uv_stride < (yuv->width + 1u) / 2u))) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -55,7 +74,11 @@ int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8
 	uint64_t total = 0;
 	for (uint32_t r = 0; r < rows; r++) {
 		for (uint32_t c = 0; c < cols; c++) {
-			const uint16_t v = luma_activity(yuv, c * 16u, r * 16u);
+			uint16_t v = luma_activity(yuv, c * 16u, r * 16u);
+			if (detail) {
+				// Do not give coarse quantizers to sharp chroma edges with little luma contrast.
+				v = (uint16_t)(v * 256u / (256u + chroma_detail(yuv, c * 8u, r * 8u)));
+			}
 			variance[(size_t)r * cols + c] = v;
 			total += v;
 		}
@@ -67,6 +90,7 @@ int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8
 		free(variance);
 		return 0;
 	}
+
 	uint8_t* ids = malloc(count);
 	if (!ids) {
 		free(variance);
@@ -84,4 +108,12 @@ int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8
 		.prob_flat = (uint8_t)(prob == 0 ? 1 : prob > 255 ? 255 : prob),
 	};
 	return 0;
+}
+
+int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
+	return build_segmentation(yuv, qindex, 0, out);
+}
+
+int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
+	return build_segmentation(yuv, qindex, 1, out);
 }

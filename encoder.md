@@ -284,6 +284,79 @@ inputs rose 30% and 33% for basic `--trellis` over the corrected default.
 Over basic trellis, adding I16 cost another 10% and 19%; adding chroma
 cost 7% and 12%, respectively (five interleaved runs per input).
 
+## Lossy encoder experiments: M21–M28
+
+The fast default still uses greedy exhaustive B_PRED decisions. The new
+implementation evaluates the baseline DC residual first, skips DC trials
+when the minimum possible improvement is insufficient, and uses an exact
+integer residual shift when the first-pass narrowing cannot wrap. It
+also reuses the winner's residual at reconstruction. A separate exact
+shortcut skips coefficient-rate estimation if distortion plus the mode
+signal cost already cannot beat the incumbent. Extreme lambda values
+that can wrap the old 32-bit score are excluded from that shortcut.
+
+The DC decisions and residuals matched a pre-change differential test on
+100,000 blocks, including signed extremes. Across six Commons scenes,
+four qualities (including 0 and 100), and six existing configurations,
+all 144 WebP files matched the previous encoder byte for byte.
+On the six 896-pixel versions at quality 65, six alternating native
+Windows ARM64 runs per configuration gave a median **10.7% lower
+default CLI time** and **10.8% lower analysis time**. Instrumented
+B_PRED samples spent 9.9% less time in DC refinement and 54.9% less
+time on coefficient-rate estimates. The changes were measured together;
+the sampled substage reductions are not separate end-to-end speedups.
+
+For the quality trials, each point used three native ARM64 encodes at
+quality 20/40/60/80 on the six 320-pixel scenes. All 264 WebP files
+matched `dwebp` pixel for pixel. `[lo, hi]` below is the range of
+per-scene SSIMULACRA2 deltas over shared log-rate intervals only.
+Timing changes are medians of paired per-image/quality CLI ratios.
+
+| Experiment and comparator | Tuning time | Evaluation time | Evaluation SSIMULACRA2 |
+|---|---:|---:|---:|
+| Sparse-block gate (`--trellis-fast`) vs. B_PRED + chroma trellis | −14.5% | −16.7% | [−0.074, +0.003] |
+| `--chroma-sharp` vs. default | +1.3% | +0.6% | [−0.170, +0.092] |
+| `--segmentation-detail` vs. ordinary segmentation | +1.0% | +5.1% | [0.000, +0.166] |
+| Two-wide lookahead vs. greedy | +32.5% | +33.9% | [−0.099, +0.040] |
+| Four-wide lookahead vs. greedy | +64.8% | +65.6% | [−0.037, +0.045] |
+
+The **M22** trellis gate skips blocks with fewer than two nonzero ACs. It
+kept evaluation RGB PSNR within 0.002 dB of full trellis. It remains an
+opt-in modifier, not a new default. **M26** uses a bounded fixed-point
+chroma correction approximating the inverse of the decoder's averaged
+bilinear reconstruction. Conversion added a median 0.081 ms at 320 px.
+It improved tuning SSIMULACRA2 by 0.14–2.08 points, but the gains did
+not carry over consistently to the evaluation scenes.
+
+For **M27**, detail-aware segmentation discounts high chroma gradients
+in the variance classifier so fewer such blocks get the coarser quantizer.
+The lookahead trials compare two adjacent horizontal B_PRED blocks, using
+each branch's reconstructed right edge, coefficient context and mode
+signal cost for the second block. These are local approximate RDO scores;
+the quality measurements use the final deblocked RGB. Neither lookahead
+width justified its CPU cost, so the controls are opt-in.
+
+For **M24–M25**, the benchmark now reports matched intervals and can
+refine a coarse quality grid around each cap and save hash-verified
+winners. On the 320-pixel evaluation scenes at 0.8 bpp, refining a
+four-point grid with radius two added 0.23, 1.19, and 0.00 SSIMULACRA2
+points to our envelope. The refined result still lost to `cwebp` on all
+three; the larger gain also left about a third of its cap unused.
+This is not evidence for a production target-size controller.
+
+For **M28**, 4,416 tuning blocks selected a 120% SATD gap, with 98.1%
+minimum-cost recall versus 95.6% for fixed-six, but about nine candidates
+instead of six. The independent trace contained 5,088 evaluation blocks.
+At 320 px the fitted shortlist was 9.1% slower than fixed-six and 9.2%
+slower than `--rdo-reuse` in separate paired CLI measurements. Higher
+recall alone did not meet the speed gate.
+
+The [benchmark guide](quality.md#lossy-encoder-experiments-at-fixed-byte-budgets)
+documents how to reproduce the reports. Windows ARM64 passed the Commons
+oracle suite, including the new flags and trace parity. Linux x86-64
+cross-built without a C runtime; Linux execution and timings were not
+verified in this run.
+
 ## Historical baseline and tuning
 
 We start from this baseline (256px, QS=40/60/80, MODE=bpred):

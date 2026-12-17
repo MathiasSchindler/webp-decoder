@@ -50,7 +50,13 @@ static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "  --trellis            Optimize selected B_PRED luma AC coefficients (dry-run only)\n");
 	fmt_write_str(OS_STDERR, "  --trellis-i16        Try trellis on selected I16 luma AC (dry-run only)\n");
 	fmt_write_str(OS_STDERR, "  --trellis-uv         Try trellis on selected chroma AC (dry-run only)\n");
+	fmt_write_str(OS_STDERR, "  --trellis-fast       Skip trellis on blocks with fewer than two nonzero ACs\n");
 	fmt_write_str(OS_STDERR, "  --rdo-reuse          Shortlist second-pass modes using first-pass decisions\n");
+	fmt_write_str(OS_STDERR, "  --chroma-sharp       Try reconstruction-aware 4:2:0 chroma pre-emphasis\n");
+	fmt_write_str(OS_STDERR, "  --segmentation-detail  Protect high-chroma-detail blocks when segmenting\n");
+	fmt_write_str(OS_STDERR, "  --rdo-lookahead 2|4  Try two-block horizontal B_PRED lookahead\n");
+	fmt_write_str(OS_STDERR, "  --rdo-shortlist-gap N  Try a SATD gap shortlist (1..200 percent)\n");
+	fmt_write_str(OS_STDERR, "  --rdo-trace         Write sampled exhaustive B_PRED SATD and cost CSV to stderr\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens    Write 2, 4, or 8 token partitions in parallel\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens-auto  Use up to four workers for large 4/8-partition frames\n");
 	fmt_write_str(OS_STDERR, "  --profile            Write stage timings and sampled RDO times as CSV to stderr\n");
@@ -143,6 +149,10 @@ int main(int argc, char** argv) {
 	int bpred_rdo_qscale_uv_dc_pct = 100;
 	int bpred_rdo_qscale_uv_ac_pct = 130;
 	int bpred_rdo_satd_prune_k = 0;
+	int sharp_chroma = 0;
+	int lookahead = 0;
+	int shortlist_gap = 0;
+	int trace_modes = 0;
 	int ac_trellis = 0;
 	int reuse_modes = 0;
 
@@ -211,6 +221,11 @@ int main(int argc, char** argv) {
 		if (strcmp(argv[argi], "--segmentation") == 0) {
 			enable_segmentation = 1;
 			argi += 1;
+			continue;
+		}
+		if (strcmp(argv[argi], "--segmentation-detail") == 0) {
+			enable_segmentation = 2;
+			argi++;
 			continue;
 		}
 		if (argi + 1 < argc && strcmp(argv[argi], "--token-probs") == 0) {
@@ -346,6 +361,32 @@ int main(int argc, char** argv) {
 			argi++;
 			continue;
 		}
+		if (strcmp(argv[argi], "--chroma-sharp") == 0) {
+			sharp_chroma = 1;
+			argi++;
+			continue;
+		}
+		if (argi + 1 < argc && strcmp(argv[argi], "--rdo-lookahead") == 0) {
+			if (parse_int(argv[argi + 1], &lookahead) != 0 || (lookahead != 2 && lookahead != 4)) {
+				fmt_write_str(OS_STDERR, "error: --rdo-lookahead must be 2 or 4\n");
+				return 2;
+			}
+			argi += 2;
+			continue;
+		}
+		if (argi + 1 < argc && strcmp(argv[argi], "--rdo-shortlist-gap") == 0) {
+			if (parse_int(argv[argi + 1], &shortlist_gap) != 0 || shortlist_gap < 1 || shortlist_gap > 200) {
+				fmt_write_str(OS_STDERR, "error: --rdo-shortlist-gap must be from 1 to 200\n");
+				return 2;
+			}
+			argi += 2;
+			continue;
+		}
+		if (strcmp(argv[argi], "--rdo-trace") == 0) {
+			trace_modes = 1;
+			argi++;
+			continue;
+		}
 		if (strcmp(argv[argi], "--trellis-i16") == 0) {
 			ac_trellis |= ENC_TRELLIS_I16;
 			argi++;
@@ -353,6 +394,11 @@ int main(int argc, char** argv) {
 		}
 		if (strcmp(argv[argi], "--trellis-uv") == 0) {
 			ac_trellis |= ENC_TRELLIS_UV;
+			argi++;
+			continue;
+		}
+		if (strcmp(argv[argi], "--trellis-fast") == 0) {
+			ac_trellis |= ENC_TRELLIS_FAST;
 			argi++;
 			continue;
 		}
@@ -376,6 +422,10 @@ int main(int argc, char** argv) {
 		fmt_write_str(OS_STDERR, "error: --segmentation requires --mode bpred-rdo\n");
 		return 2;
 	}
+	if (ac_trellis == ENC_TRELLIS_FAST) {
+		fmt_write_str(OS_STDERR, "error: --trellis-fast requires a trellis plane option\n");
+		return 2;
+	}
 	if (ac_trellis && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode != 2)) {
 		fmt_write_str(OS_STDERR, "error: trellis options require bpred-rdo with dry-run rate estimation\n");
 		return 2;
@@ -383,6 +433,19 @@ int main(int argc, char** argv) {
 	if (reuse_modes && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode == 0 ||
 	                    token_probs_mode == ENC_VP8_TOKEN_PROBS_DEFAULT)) {
 		fmt_write_str(OS_STDERR, "error: --rdo-reuse requires an adaptive bpred-rdo second pass\n");
+		return 2;
+	}
+	if ((lookahead || shortlist_gap || trace_modes) && (mode != ENC_MODE_BPRED_RDO || bpred_rdo_rate_mode != 2)) {
+		fmt_write_str(OS_STDERR, "error: experimental RDO search options require dry-run bpred-rdo\n");
+		return 2;
+	}
+	if ((lookahead || trace_modes) && (shortlist_gap || bpred_rdo_satd_prune_k || reuse_modes ||
+	                                  ac_trellis || (lookahead && trace_modes))) {
+		fmt_write_str(OS_STDERR, "error: lookahead and tracing require exhaustive B_PRED search without trellis\n");
+		return 2;
+	}
+	if ((trace_modes && enable_profile) || (shortlist_gap && bpred_rdo_satd_prune_k)) {
+		fmt_write_str(OS_STDERR, "error: trace/profile and gap/fixed shortlists are mutually exclusive\n");
 		return 2;
 	}
 	const int auto_filter = loopfilter_override == 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
@@ -419,12 +482,20 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+	if (sharp_chroma && enc_yuv420_sharpen_chroma(&yuv) != 0) {
+		write_path_error(in_path, "chroma pre-emphasis failed");
+		enc_yuv420_free(&yuv);
+		enc_png_free(&img);
+		return 1;
+	}
 	ENC_PROFILE_ADD(profile, yuv_ns, start);
 
 	start = enc_profile_start(enable_profile);
 	EncVp8Segmentation segments = {0};
-	if (enable_segmentation &&
-	    enc_vp8_segmentation_from_luma(&yuv, enc_vp8_qindex_from_quality_libwebp(quality), &segments) != 0) {
+	int (*segmentation_builder)(const EncYuv420Image*, int, EncVp8Segmentation*) =
+	    enable_segmentation == 2 ? enc_vp8_segmentation_from_detail : enc_vp8_segmentation_from_luma;
+	if (enable_segmentation && segmentation_builder(
+	        &yuv, enc_vp8_qindex_from_quality_libwebp(quality), &segments) != 0) {
 		write_path_error(in_path, "segmentation failed");
 		enc_yuv420_free(&yuv);
 		enc_png_free(&img);
@@ -473,7 +544,20 @@ int main(int argc, char** argv) {
 		tuning.satd_prune_k = (uint32_t)bpred_rdo_satd_prune_k;
 		tuning.ac_trellis = (uint32_t)ac_trellis;
 		tuning.reuse_modes = (uint32_t)reuse_modes;
+		tuning.lookahead_width = (uint32_t)lookahead;
+		tuning.shortlist_gap_pct = (uint32_t)shortlist_gap;
+		tuning.trace_modes = (uint32_t)trace_modes;
 		tuning.profile = profile;
+		if (trace_modes) {
+			static const char header[] = "pass,mb,block,qindex,satd0,satd1,satd2,satd3,satd4,satd5,satd6,satd7,satd8,satd9,"
+			    "cost0,cost1,cost2,cost3,cost4,cost5,cost6,cost7,cost8,cost9\n";
+			if (os_write_all(OS_STDERR, header, sizeof(header) - 1) != 0) {
+				enc_yuv420_free(&yuv);
+				enc_png_free(&img);
+				free(segments.ids);
+				return 1;
+			}
+		}
 		rc = enc_vp8_encode_bpred_uv_rdo_inloop(&yuv,
 		                                       quality,
 						       token_probs_mode,

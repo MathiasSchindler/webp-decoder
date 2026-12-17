@@ -54,6 +54,9 @@ typedef struct {
 	uint32_t satd_prune_k;
 	uint32_t ac_trellis; // EncTrellisFlags
 	uint32_t reuse_modes;
+	uint32_t lookahead_width;
+	uint32_t shortlist_gap_pct;
+	uint32_t trace_modes;
 	EncProfile* profile;
 } EncBpredRdoTuning;
 
@@ -61,6 +64,7 @@ enum EncTrellisFlags {
 	ENC_TRELLIS_BPRED = 1u,
 	ENC_TRELLIS_I16 = 2u,
 	ENC_TRELLIS_UV = 4u,
+	ENC_TRELLIS_FAST = 8u,
 };
 
 int enc_vp8_recon_alloc(uint32_t width, uint32_t height, EncVp8ReconPlanes* out);
