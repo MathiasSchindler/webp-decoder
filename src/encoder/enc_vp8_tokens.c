@@ -128,7 +128,7 @@ static const CoeffTokenPath coeff_token_paths[num_dct_tokens] = {
 
 static inline unsigned coeff_path_nodes(CoeffTokenPath path, int prev_token_was_zero) {
 	// A zero coefficient suppresses the EOB decision at the root of the next token.
-	return (unsigned)path.nodes & ~(unsigned)(prev_token_was_zero != 0);
+	return (unsigned)path.nodes & (~1u | (unsigned)!prev_token_was_zero);
 }
 
 static const uint8_t coeff_bands[16] = {0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7};

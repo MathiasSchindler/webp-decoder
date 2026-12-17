@@ -726,18 +726,19 @@ static uint32_t rate_penalty(uint32_t lambda, uint32_t q8, int fractional) {
 }
 
 static void reconstruct_uv(uint8_t* dst, uint32_t stride, const uint8_t pred[64],
-                           const int16_t coeff[4][16], const EncVp8QuantFactors* qf) {
+                           int16_t coeff[4][16], const EncVp8QuantFactors* qf) {
 	for (unsigned n = 0; n < 4; n++) {
+		const int16_t* block = coeff[n];
 		int16_t res[16];
 		int has_ac = 0;
-		for (unsigned i = 1; i < 16; i++) has_ac |= coeff[n][i] != 0;
+		for (unsigned i = 1; i < 16; i++) has_ac |= block[i] != 0;
 		if (has_ac) {
 			int16_t deq[16];
-			for (unsigned i = 0; i < 16; i++) deq[i] = coeff[n][i];
+			for (unsigned i = 0; i < 16; i++) deq[i] = block[i];
 			dequant4x4_inplace(deq, qf->uv_dc, qf->uv_ac);
 			inv_dct4x4(deq, res);
 		} else {
-			vp8_inv_dct4x4_dc_only((int16_t)(coeff[n][0] * qf->uv_dc), res);
+			vp8_inv_dct4x4_dc_only((int16_t)(block[0] * qf->uv_dc), res);
 		}
 		const unsigned bx = (n & 1) * 4, by = (n >> 1) * 4;
 		for (unsigned dy = 0; dy < 4; dy++) {
@@ -859,7 +860,7 @@ static uint64_t lookahead_cost(const EncBpredSearch* search, const EncBpredCandi
 		left[y] = clamp255_i32(branch->pred[p] + branch->res[p]);
 	}
 	uint32_t next_cost = UINT32_MAX;
-	EncBpredCandidate neighbour;
+	EncBpredCandidate neighbour = {0};
 	for (Vp8BMode m = B_DC_PRED; m <= B_HU_PRED; m++) {
 		EncBpredCandidate trial;
 		if (bpred_candidate(search, next, above, left, bits, branch->has, above_has, m, next_cost, &trial, NULL) &&
