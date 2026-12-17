@@ -132,13 +132,13 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R12 | Batch and vectorize measured hot kernels | [ARM64 boundary SSE and reconstruction reuse promoted; x86 native open][followup] | `src/encoder/`, `src/arch/` |
 | R13 | Learn when extra search pays off (M28) | [Offline rule tested; speed gate missed][research] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
 | R14 | Classify photographic activity and texture | [P1 - Feature maps measured][cycle2] | `src/encoder/enc_segmentation.c` |
-| R15 | Measure frequency-weighted transform distortion | [P1 - Mixed][cycle2] | `src/encoder/enc_transform.c`, `src/encoder/enc_recon.c` |
+| R15 | Measure frequency-weighted transform distortion | [P1 - Spectral quantization opt-in][preset] | `src/encoder/enc_transform.c`, `src/encoder/enc_recon.c` |
 | R16 | Adapt perceptual RDO to local contrast | [P1 - Masking regressed][cycle2] | `src/encoder/enc_recon.c` |
-| R17 | Improve candidate ordering and exact pruning | [P1 - Exact; speed inconclusive][cycle2] | `src/encoder/enc_recon.c` |
+| R17 | Improve candidate ordering and exact pruning | [P1 - Combined bounds exact, latency noisy][preset] | `src/encoder/enc_recon.c` |
 | R18 | Recalibrate rate-distortion optimized quantization (RDOQ) | [P1 - Joint and Y2 tested; tuning open][cycle2] | `src/encoder/enc_vp8_tokens.c`, `src/encoder/enc_recon.c` |
 | R19 | Test three- and four-segment adaptive quantization | [P2 - Retain two][cycle2] | `src/encoder/enc_segmentation.c`, `src/encoder/enc_vp8_tokens.c` |
-| R20 | Allocate bits with continuous local lambda | [P2 - Mixed][cycle2] | `src/encoder/enc_recon.c` |
-| R21 | Optimize chroma using decoder reconstruction | [P2 - Conversion win only][cycle2] | `src/encoder/enc_chroma.c`, `tools/enc_conversion.c` |
+| R20 | Allocate bits with continuous local lambda | [P2 - Filter interaction isolated][preset] | `src/encoder/enc_recon.c` |
+| R21 | Optimize chroma using decoder reconstruction | [P2 - Combined preset opt-in][preset] | `src/encoder/enc_chroma.c`, `tools/enc_conversion.c` |
 | R22 | Distinguish noise, dark detail and natural texture | [P2 - Guard inconclusive][cycle2] | `src/encoder/enc_segmentation.c`, `src/encoder_main.c` |
 | R23 | Learn candidate expansion and refinement decisions | [P2 - Expansion missed speed gate][cycle2] | `scripts/train_encoder_shortlist.py`, `src/encoder/enc_recon.c` |
 | R24 | Optimize perceptually important coefficients selectively | [P3 - Sparse edits tested][cycle2] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
@@ -149,6 +149,7 @@ remain future work; these experiments add no decoder or runtime dependency.
 [followup]: encoder.md#count-only-search-and-entropy-signaling
 [photo]: encoder.md#automatic-photo-search
 [cycle2]: encoder.md#r14-r26-photography-trials
+[preset]: encoder.md#perceptual-photo-preset
 
 Completed milestones remain covered by the [regression gates](scripts/README.md).
 The Commons suite checks trellis, shortlist reuse, and serial/parallel
@@ -450,7 +451,10 @@ to every milestone. Keep production code deterministic, dependency-free C11
 without libc. Emit standard VP8 keyframes requiring no decoder changes.
 
 The [first measured pass][cycle2] does not close all of the criteria below.
-The three used fog scenes are now development data. Keep the fourth unseen.
+The [perceptual follow-up][preset] used the fourth fog scene for confirmation.
+All 49 originals are now development data. Recheck 164986520 at 896 and
+42025729 at 1920 for Butteraugli, and 71367270 at 896 and 115821086 at
+1920 for PSNR. Separate the filter decision from the search changes.
 Still needed: independent night/high-ISO and portrait data, matched-size
 visual review, per-plane lambda fitting, refinement labels, and native x86
 measurements. No experimental policy was promoted.

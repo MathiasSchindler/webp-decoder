@@ -81,6 +81,28 @@ shortlist falls back to exhaustive search.
 
 ## Photography trials
 
+For the [perceptual preset](encoder.md#perceptual-photo-preset), compare
+the complete policy against the automatic default, then isolate the filter,
+spectral selection and local allocation. For example:
+
+```sh
+python scripts/benchmark_encoder.py --split validation --edges 896 --q 25 50 75 90 \
+  --variant 'mix=--photo-trial perceptual' --variant 'soft=--loopfilter-soft' \
+  --variant 'spectral=--photo-trial spectral --loopfilter-soft' \
+  --variant 'local=--photo-trial spectral-local --loopfilter-soft' \
+  --variant 'chroma=--photo-trial spectral-chroma --loopfilter-soft' \
+  --butteraugli butteraugli_main --ssimulacra2 ssimulacra2 --profile \
+  --timeout 30 --out-dir build/test-artifacts/preset-validation
+```
+
+`--profile` reports the signaled `filter_level`. Check it before attributing
+differences to search. The soft cap can still select a lower level; pin
+`--loopfilter` on both sides for the fixed qindex control. Use `--photo-trial
+exact` for byte comparisons and `--photo-trial strong` for the stronger R15
+distortion penalty. For dense exception checks use q25 through q90 by fives
+(holdout: 25,35,45,50,55,65,75,80,85,90). Use `--trial perceptual` with
+the separate budget driver below to test real caps rather than interpolating.
+
 See [R14-R26 results and trial names](encoder.md#r14-r26-photography-trials).
 Use a new directory for each benchmark. Keep the native encoder binary
 fixed across label collection and fitting. For example, with reference

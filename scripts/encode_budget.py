@@ -70,7 +70,7 @@ if __name__ == "__main__":
     parser.add_argument("--encoder", required=True)
     parser.add_argument("--cap", type=int, required=True)
     parser.add_argument("--timeout", type=int, default=30)
-    parser.add_argument("--trial", choices=("local", "three", "four", "lambda6", "lambda8"))
+    parser.add_argument("--trial", choices=("local", "three", "four", "lambda6", "lambda8", "perceptual"))
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()

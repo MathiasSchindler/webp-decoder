@@ -33,6 +33,7 @@ static void usage(const char* argv0) {
 	                 "  --loopfilter | --lf    Enable fixed quantizer-based deblocking\n"
 	                 "  --no-loopfilter      Disable deblocking\n"
 	                 "  --loopfilter-auto    Select deblocking from reconstructed edges (bpred-rdo default)\n"
+	                 "  --loopfilter-soft    Cap automatic deblocking at two thirds of the fixed level\n"
 	                 "  --rdo-legacy         Use the previous two-pass defaults instead of automatic photo tuning\n"
 	                 "  Automatic for bpred-rdo at q>0 with at least 262144 pixels and mean Y >= 64.\n"
 	                 "  Photo tuning: single pass, fractional entropy costs, lambda 7, UV AC 100, detail segmentation.\n"
@@ -68,7 +69,8 @@ static void usage(const char* argv0) {
 	fmt_write_str(OS_STDERR, "  --parallel-tokens    Write 2, 4, or 8 token partitions in parallel\n");
 	fmt_write_str(OS_STDERR, "  --parallel-tokens-auto  Use up to four workers for large 4/8-partition frames\n");
 	fmt_write_str(OS_STDERR, "  --profile            Write stage timings and sampled RDO times as CSV to stderr\n");
-	fmt_write_str(OS_STDERR, "  --photo-trial NAME   One automatic-policy experiment (see encoder.md)\n");
+	fmt_write_str(OS_STDERR, "  --photo-trial NAME   One automatic-policy experiment (see encoder.md)\n"
+	                         "    perceptual         Spectral luma, local rate weighting and chroma correction\n");
 }
 
 static void write_path_error(const char* path, const char* msg) {
@@ -159,6 +161,22 @@ static int use_photo_search(const EncYuv420Image* yuv) {
 	return sum >= 64 * pixels;
 }
 
+static int has_photo_color(const EncYuv420Image* im) {
+	// Retain normal deblocking when RMS chroma is within three levels of neutral.
+	const unsigned w = (im->width + 1) / 2, h = (im->height + 1) / 2;
+	const uint64_t limit = (uint64_t)w * h * 2 * 9;
+	uint64_t energy = 0;
+	for (unsigned y = 0; y < h; y++) {
+		const size_t row = (size_t)y * im->uv_stride;
+		for (unsigned x = 0; x < w; x++) {
+			const int u = im->u[row + x] - 128, v = im->v[row + x] - 128;
+			energy += u * u + v * v;
+		}
+		if (energy > limit) return 1;
+	}
+	return 0;
+}
+
 static int photo_detail(const EncYuv420Image* im, int dump, int distilled) {
 	unsigned dark = 0, count = 0, brightness = 0;
 	if (dump) fmt_write_str(OS_STDERR, "x,y,activity,mean,gradient,direction,high,residual,chroma\n");
@@ -191,6 +209,7 @@ int main(int argc, char** argv) {
 	int enable_segmentation = 0;
 	int automatic_search = 1;
 	const char* trial = NULL;
+	int perceptual = 0;
 	int classes = 2, iterations = 0, force = 0, guard = 0, dump = 0, distilled = 0, photo_lambda = 7;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
@@ -268,6 +287,11 @@ int main(int argc, char** argv) {
 		if (strcmp(argv[argi], "--loopfilter-auto") == 0) {
 			loopfilter_override = 2;
 			argi += 1;
+			continue;
+		}
+		if (strcmp(argv[argi], "--loopfilter-soft") == 0) {
+			loopfilter_override = 3;
+			argi++;
 			continue;
 		}
 		if (strcmp(argv[argi], "--mb-skip") == 0) {
@@ -561,6 +585,14 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "lambda6")) photo_lambda = 6;
 		else if (!strcmp(trial, "lambda8")) photo_lambda = 8;
 		else if (!strcmp(trial, "frequency")) tuning.frequency = 1;
+		else if (!strcmp(trial, "strong")) tuning.frequency = 4;
+		else if (!strcmp(trial, "spectral") || !strcmp(trial, "spectral-local") ||
+		         !strcmp(trial, "spectral-chroma") || !strcmp(trial, "perceptual")) {
+			perceptual = !strcmp(trial, "perceptual");
+			tuning.spectral_quant = 1;
+			tuning.local_lambda = perceptual || !strcmp(trial, "spectral-local");
+			iterations = perceptual || !strcmp(trial, "spectral-chroma");
+		} else if (!strcmp(trial, "exact")) tuning.bound_i16 = 1;
 		else if (!strcmp(trial, "magnitude")) tuning.frequency = 2;
 		else if (!strcmp(trial, "masked")) tuning.frequency = 3;
 		else if (!strcmp(trial, "haar")) tuning.texture = 4;
@@ -590,14 +622,15 @@ int main(int argc, char** argv) {
 			fmt_write_str(OS_STDERR, "error: unknown --photo-trial\n");
 			return 2;
 		}
+		if (perceptual || tuning.bound_i16) tuning.ordered = tuning.duplicate = tuning.bound_i16 = 1;
 		if (dump && enable_profile) {
 			fmt_write_str(OS_STDERR, "error: features and profile both require stderr\n");
 			return 2;
 		}
 	}
-	const int auto_filter = loopfilter_override == 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
+	const int auto_filter = loopfilter_override >= 2 || (loopfilter_override < 0 && mode == ENC_MODE_BPRED_RDO);
 	if (auto_filter && mode != ENC_MODE_BPRED_RDO) {
-		fmt_write_str(OS_STDERR, "error: --loopfilter-auto requires --mode bpred-rdo\n");
+		fmt_write_str(OS_STDERR, "error: automatic deblocking requires --mode bpred-rdo\n");
 		return 2;
 	}
 	const char* in_path = argv[argi++];
@@ -629,6 +662,8 @@ int main(int argc, char** argv) {
 		enc_png_free(&img);
 		return 1;
 	}
+	const int soft_filter = loopfilter_override == 3 ||
+	    (perceptual && loopfilter_override < 0 && has_photo_color(&yuv));
 	if ((sharp_chroma && enc_yuv420_sharpen_chroma(&yuv) != 0) ||
 	    (iterations && enc_refine_chroma(&yuv, img.data, img.channels, iterations) != 0)) {
 		write_path_error(in_path, "chroma pre-emphasis failed");
@@ -778,6 +813,12 @@ int main(int argc, char** argv) {
 	const EncVp8LoopFilterParams* lf = NULL;
 	if (enable_loopfilter) {
 		if (!auto_filter) enc_vp8_loopfilter_from_qindex(qindex, &filter);
+		if (soft_filter) {
+			EncVp8LoopFilterParams fixed;
+			enc_vp8_loopfilter_from_qindex(qindex, &fixed);
+			const unsigned cap = (2 * fixed.level + 1) / 3;
+			if (filter.level > cap) filter.level = (uint8_t)cap;
+		}
 		lf = &filter;
 	}
 	const int bpred = mode == ENC_MODE_BPRED || mode == ENC_MODE_BPRED_RDO;
@@ -818,6 +859,9 @@ int main(int argc, char** argv) {
 	ENC_PROFILE_ADD(profile, output_ns, start);
 	if (profile) {
 		print_profile(profile);
+		fmt_write_str(OS_STDERR, "filter_level,count,");
+		fmt_write_u32(OS_STDERR, filter.level);
+		fmt_write_nl(OS_STDERR);
 		fmt_write_str(OS_STDERR, photo ? "photo_policy,count,1\n" : "photo_policy,count,0\n");
 	}
 

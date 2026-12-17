@@ -103,6 +103,14 @@ Explicit RDO tuning, trellis, segmentation, chroma or token probability
 options start from the previous settings, so existing experiments still
 select their original policies. Profiling and tracing do not change selection.
 
+For photographs, try `encoder --photo-trial perceptual input.png output.webp`.
+This opt-in preset adjusts which luma frequencies are retained, varies local
+bit allocation, and corrects chroma using decoder upsampling. It generally
+improves perceptual quality but can increase file size at the same `--q`.
+`--loopfilter-soft` separately caps automatic deblocking at two thirds of
+the fixed level. Explicit filter choices override the preset. See the
+[measurements and exceptions](encoder.md#perceptual-photo-preset).
+
 Use `--partitions 2`, `--partitions 4`, or `--partitions 8` to split tokens
 by macroblock row. `--parallel-tokens` writes those partitions concurrently
 on Linux x86-64 and Windows ARM64 without changing the bytes.

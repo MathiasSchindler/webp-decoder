@@ -92,7 +92,14 @@ static inline int16_t rdo_quant_one_ac_deadzone_pct(int16_t c, int step, uint32_
 static inline void rdo_quantize4x4_inplace(int16_t coeffs[16], int dc_step, int ac_step, int quant_mode, uint32_t ac_deadzone_pct) {
 	if (!coeffs) return;
 	coeffs[0] = rdo_quant_one(coeffs[0], dc_step);
-	if (quant_mode == 1) {
+	if (quant_mode == 2) {
+		// Keep weak low-frequency structure, trading off the upper diagonals.
+		for (int i = 1; i < 16; ++i) {
+			const int band = i / 4 + i % 4;
+			const unsigned threshold = band <= 2 ? 60 : band >= 4 ? 80 : 70;
+			coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, threshold);
+		}
+	} else if (quant_mode == 1) {
 		for (int i = 1; i < 16; ++i) coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, ac_deadzone_pct);
 	} else {
 		for (int i = 1; i < 16; ++i) coeffs[i] = rdo_quant_one(coeffs[i], ac_step);
@@ -715,7 +722,7 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 	}
 	uint64_t start = enc_profile_start(sample != NULL);
 	bpred4x4(cand->pred, a + 1, left, mode);
-	if (incumbent && mode_bits[mode] >= mode_bits[incumbent->mode] &&
+	if (incumbent && mode > incumbent->mode && mode_bits[mode] >= mode_bits[incumbent->mode] &&
 	    !memcmp(cand->pred, incumbent->pred, 16)) {
 		if (sample) sample->skipped_modes++;
 		return 0;
@@ -733,6 +740,10 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 	}
 	ENC_PROFILE_ADD(sample, sample_dc_ns, start);
 	uint32_t sse = sse4x4_src_vs_recon(src, cand->pred, cand->res);
+	if (search->frequency && lambda < (1u << 19) && sse + signal >= cutoff) {
+		if (sample) sample->pruned++;
+		return 0;
+	}
 	if (search->texture) sse += texture_error(src, cand->pred, cand->res) * search->texture / 16;
 	if (search->frequency) sse += frequency_error(src, cand->pred, cand->res, search->frequency, search->weight);
 	cand->distortion = sse;
@@ -2158,6 +2169,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 	}
 	if (hints && (satd_prune_k == 0 || satd_prune_k > 6)) satd_prune_k = 6;
 	const int fractional = tuning && tuning->fractional;
+	const int y_quant_mode = tuning && tuning->spectral_quant ? 2 : quant_mode;
 	const int contexts = tuning && tuning->contexts;
 	const int tracing = tuning && tuning->trace_modes;
 	EncTokenEdge top[1024]; // VP8's maximum coded width is 16383.
@@ -2426,7 +2438,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			sample_stage = enc_profile_start(sample != NULL);
 
 			uint32_t lambda_y = base_lambda;
-			int weight = 4;
+			int weight = tuning && tuning->frequency == 4 ? 16 : 4;
 			if (tuning && (tuning->local_lambda || tuning->frequency == 3 || tuning->edit)) {
 				const EncPhotoFeatures f = enc_photo_features(yuv, x0, y0);
 				const unsigned mask = f.activity * 256u / (256u + f.direction + f.chroma);
@@ -2442,7 +2454,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			const uint32_t lambda_i4 = tuning && tuning->step_lambda ?
 			    rdo_lambda_from_qindex((uint8_t)((qf.y1_dc + qf.y1_ac) / 2), lambda_mul, lambda_div) : lambda_y;
 			const EncBpredSearch search = {coeff_probs_override, sample, lambda_i4,
-			    qf.y1_dc, qf.y1_ac, quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct, use_entropy_rate,
+			    qf.y1_dc, qf.y1_ac, quant.y1_dc, quant.y1_ac, y_quant_mode, ac_deadzone_pct, use_entropy_rate,
 			    fractional, tuning ? tuning->texture : 0, tuning ? tuning->frequency : 0, weight};
 			const unsigned gap = tuning ? tuning->shortlist_gap_pct : 0;
 			const int trace = tuning && tuning->trace_modes &&
@@ -2507,7 +2519,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				}
 				for (int i = 0; i < 16; ++i) y2[i] = y2q[i];
 				for (int n = 0; n < 16; ++n) {
-					rdo_quantize4x4_inplace(tmp[n], quant.y1_dc, quant.y1_ac, quant_mode, ac_deadzone_pct);
+					rdo_quantize4x4_inplace(tmp[n], quant.y1_dc, quant.y1_ac, y_quant_mode, ac_deadzone_pct);
 				}
 
 				// Rate term.
@@ -2567,6 +2579,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					for (int n = 0; n < 16; ++n) rate += rdo_rate_proxy4x4(tmp[n]);
 				}
 
+				const uint32_t rate_cost = token_cost + (uint32_t)((uint64_t)lambda_y * rate);
+				// With automatic lambda the cost cannot wrap. Earlier I16 modes win ties.
+				const int bound = tuning && tuning->bound_i16 && best_i16_inited && lambda_y <= 8192;
+				if (bound && rate_cost >= best_cost_i16) continue;
 				// Distortion: reconstruct and SSE vs source.
 				for (int i = 0; i < 16; ++i) y2_deq[i] = y2[i];
 				dequant4x4_inplace(y2_deq, qf.y2_dc, qf.y2_ac);
@@ -2593,9 +2609,10 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 							sse_mb += (uint32_t)(d * d);
 						}
 					}
+					if (bound && rate_cost + sse_mb >= best_cost_i16) break;
 				}
 
-				uint32_t cost = sse_mb + token_cost + (uint32_t)((uint64_t)lambda_y * (uint64_t)rate);
+				uint32_t cost = sse_mb + rate_cost;
 				if (!best_i16_inited || cost < best_cost_i16) {
 					best_i16_inited = 1;
 					best_cost_i16 = cost;

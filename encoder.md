@@ -8,6 +8,74 @@ The historical results below used older local photo sets. For new runs, use
 the [pinned Wikimedia Commons corpus](images/README.md); the numbers from
 different corpora are not directly comparable.
 
+## Perceptual photo preset
+
+**Opt in with `--photo-trial perceptual`.** The ordinary encoder has not
+changed its policy. This follow-up to R15/R17/R20/R21 combines:
+
+- A luma AC zero threshold of 60%, 70% or 80% of the signaled step for
+  transform coordinates `u+v <= 2`, `= 3` or `>= 4`, respectively. Apply
+  to both B_PRED and I16, leaving DC, Y2 and inverse quantization alone.
+- R20 local luma lambda and one R21 chroma correction iteration.
+- Automatic deblocking capped at the rounded two-thirds fixed level unless
+  RMS chroma deviation from 128 is at most three levels, measured over both
+  source chroma planes. These near-neutral scenes retain normal automatic
+  filtering. Explicit filter options always take priority.
+- Exact signal ordering, duplicate predictor rejection and I16 termination
+  when rate plus accumulated pixel error cannot beat the earlier winner.
+
+**Why filtering matters.** Kent q25 used level 14 by default but level 21
+after changing any of frequency scoring, local lambda or chroma. The
+apparent R15 S2 loss was 1.447. At fixed level 21 it was a gain of .022
+(42.499 to 42.521). The R20 difference narrowed from -1.765 to -.296.
+The filter decision amplified these changes rather than explaining all of
+them. On the three evaluation and three development fog photos, holding
+deblocking levels equal, quadrupling the R15 distortion penalty (`strong`)
+averaged +.077 S2; moving the weighting into quantization (`spectral`)
+averaged +.405 S2 and -.137 Butteraugli, improving both on all six.
+
+On the 28 training and three tuning photos at 896, `spectral` with the
+soft cap yielded median +.609 S2 versus unflagged, `spectral-local` +.641
+and `spectral-chroma` +.728. Local allocation alone did not consistently
+help. Chroma reduced the number of PSNR losses greater than .05 dB from
+13 to five. Four were monochrome; the fifth had mean squared chroma
+deviation 4.34. Retaining automatic deblocking for this group reduced
+the five losses to one. This guard was derived from development scores.
+
+**Final results.** Windows ARM64 Clang -O3, baseline `115b165` (executable
+SHA-256 prefix `468c8cec3a49`), guarded build `d5c0b72c1ece`. Quality
+25/50/75/90; medians of per-scene differences over shared log-byte
+intervals. Bytes column instead compares rates at matched SSIMULACRA2.
+All 240 preset files matched the corresponding dwebp-checked measurement
+hashes, including the five retained-filter cases. Unflagged and `exact`
+outputs matched the saved baseline at all 240 points.
+
+| Long edge and originals | S2 | Butteraugli | RGB PSNR | Bytes | S2 wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 320 validation | +1.197 | -.116 | +.243 dB | -5.02% | 6/6 |
+| 896 all splits | +.829 | -.117 | +.119 dB | -3.37% | 48/49 |
+| 1920 previous holdout | +.318 | -.029 | -.018 dB | -1.52% | 5/5 |
+
+At the same numeric q, median 896 file growth was +3.80%, +3.75%,
++2.36%, +1.87% respectively (worst +10.60% on the galaxy pair at q90).
+The nine R26 evaluation caps all fit with median 98.15% utilization and
++1.41 S2 versus the earlier measured feasible winners; all nine improved.
+Warm timing on the six validation and three evaluation photos at 896,
+four rotated repeats at each q, gave a median paired wall ratio of
+1.047 (IQR .937-1.137), cycles 1.054 and peak working set 1.002.
+`exact` alone gave .976 wall (IQR .893-1.034), insufficient to claim
+a reliable speedup. Linux x86-64 cross-linked, not run natively.
+
+**Why not default.** The preselected per-image regression limits were
+.5 S2, .05 Butteraugli and .05 dB PSNR. Six of 49 exceeded the BA
+limit at 896 and one missed PSNR (71367270, -.097 dB). Rechecking the
+six BA misses with 10 or 14 points left 164986520 at +.094; the other
+five no longer missed. At 1920 the denser grid still had 42025729 at
++.152 BA and 115821086 at -.071 dB PSNR. The previously unseen Tuntorp
+scene scored +1.520 S2, -.066 BA and -.036 dB PSNR at 896; it is no
+longer unseen. Additional independent scenes and visual review are needed.
+See [reproduction](quality.md#photography-trials).
+
 ## R14-R26 photography trials
 
 **Defaults unchanged.** `--photo-trial NAME` runs one experiment on top of

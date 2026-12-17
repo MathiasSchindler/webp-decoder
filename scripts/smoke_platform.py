@@ -138,8 +138,14 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
     default = encode(photo)
     for path in (small, photo):
         baseline = encode(path)
-        for trial in ("off", "features", "duplicate", "ordered"):
+        for trial in ("off", "features", "duplicate", "ordered", "exact"):
             require(encode(path, "--photo-trial", trial) == baseline, f"{trial} changed bytes on {path}")
+    preset = ("--photo-trial", "perceptual")
+    require(encode(photo, *preset) == encode(photo, "--loopfilter-soft", *preset),
+            "color preset did not select capped deblocking")
+    require(encode(photo, *preset, "--no-loopfilter") == encode(photo, "--no-loopfilter", *preset),
+            "filter override depends on preset argument order")
+    run(encoder, "--mode", "dc", "--loopfilter-soft", photo, output, status=2)
     for trial, offsets in (("three", (-4, 0, 4)), ("four", (-4, -1, 1, 4))):
         encode(photo, "--photo-trial", trial)
         grid, _ = run(decoder, "-dump_mb", output, "csv")
@@ -210,6 +216,15 @@ def check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch):
     run(decoder, "-yuv", fixed, fixed_yuv)
     run(decoder, "-yuv", auto, auto_yuv)
     require(fixed_yuv.read_bytes() == auto_yuv.read_bytes(), f"{png}: filter selection changed unfiltered pixels")
+    soft = scratch / "soft-loopfilter.webp"
+    run(encoder, "--loopfilter-soft", png, soft)
+    run(decoder, "-yuv", soft, auto_yuv)
+    require(fixed_yuv.read_bytes() == auto_yuv.read_bytes(), "capped filter changed unfiltered pixels")
+    levels = []
+    for path in (fixed, auto, soft):
+        info, _ = run(decoder, "-info", path)
+        levels.append(int(re.search(rb"(?m)^  Level:[ \t]+([0-9]+)$", info)[1]))
+    require(levels[2] == min(levels[1], (2 * levels[0] + 1) // 3), f"incorrect filter cap: {levels}")
     compare_oracle(auto, width, height, decoder, dwebp, scratch / "auto.ppm", scratch / "auto-oracle.ppm",
                    source=png)
     print(f"Automatic loopfilter check passed ({png.name})")
@@ -288,7 +303,8 @@ def check_rdo_trials(png, width, height, decoder, encoder, dwebp, scratch):
                  ("--rdo-step-lambda", "--segmentation"), ("--rdo-texture", "4"), ("--rdo-spatial",),
                  ("--rdo-adaptive",), ("--photo-trial", "masked"), ("--photo-trial", "edit"),
                  ("--photo-trial", "chroma2"), ("--photo-trial", "expand"),
-                 ("--photo-trial", "joint"), ("--photo-trial", "y2")):
+                 ("--photo-trial", "joint"), ("--photo-trial", "y2"),
+                 ("--photo-trial", "perceptual"), ("--photo-trial", "strong")):
         run(encoder, "--q", "35", *opts, png, a)
         run(encoder, "--q", "35", *opts, png, b)
         require(a.read_bytes() == b.read_bytes(), f"{png}: {opts[0]} output is not deterministic")
@@ -363,6 +379,10 @@ def check_i16_neighbours(decoder, encoder, scratch):
             baseline = encoded
     run(encoder, "--q", "65", "--no-loopfilter", "--mode", "dc", "--chroma-sharp", png, webp)
     require(webp.read_bytes() == baseline, "chroma pre-emphasis changed a uniform neutral input")
+    run(encoder, "--photo-trial", "perceptual", png, webp)
+    neutral = webp.read_bytes()
+    run(encoder, "--photo-trial", "perceptual", "--loopfilter-auto", png, webp)
+    require(webp.read_bytes() == neutral, "neutral preset did not retain automatic deblocking")
     print("I16 neighbour check passed for a flat four-macroblock image; PNG block types encode identically")
 
 

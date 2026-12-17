@@ -101,8 +101,9 @@ Inspect likely near-duplicates manually. The holdout was used for the frozen
 R01-R13 defaults; don't tune against its scores.
 
 The separate [fog split](commons-fog-sources.json) adds four forest scenes
-for R14-R26. Reserve `commons-146881886` for confirmation; use `--scene`
-to select the other three for development. These are not night-scene tests.
+for R14-R26. The [perceptual preset](../encoder.md#perceptual-photo-preset)
+used `commons-146881886` for confirmation after the other three were used
+for development. All four have now been measured. These are not night-scene tests.
 
 ## Attribution
 
