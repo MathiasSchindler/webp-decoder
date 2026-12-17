@@ -111,6 +111,7 @@ def check_commons(cases, decoder, encoder, dwebp):
         freesia = png.parents[1] / "lowkey" / "prepared" / "commons-68178433-le896.png"
         if freesia.is_file():
             check_ac_retention(freesia, encoder, decoder, dwebp, scratch)
+            check_silhouette(freesia, encoder, decoder, scratch)
         check_segmentation(png, width, height, decoder, encoder, dwebp, scratch)
         check_auto_loopfilter(png, width, height, decoder, encoder, dwebp, scratch)
         check_token_partitions(png, width, height, decoder, encoder, dwebp, scratch)
@@ -140,6 +141,21 @@ def check_ac_retention(photo, encoder, decoder, dwebp, scratch):
         compare_oracle(output, 647, 896, decoder, dwebp, scratch / "retain.ppm",
                        scratch / "retain-ref.ppm", source=photo)
     print("Freesia AC retention and decoder parity passed")
+
+
+def check_silhouette(photo, encoder, decoder, scratch):
+    output = scratch / "silhouette.webp"
+
+    def encode(trial, *flags):
+        run(encoder, "--q", "19", "--photo-trial", trial, *flags, photo, output)
+        return output.read_bytes()
+
+    pair = encode("directional-pair")
+    guarded = encode("directional-silhouette")
+    require(guarded != pair and len(guarded) == len(pair), "Freesia silhouette guard did not activate at equal size")
+    info, _ = run(decoder, "-info", output)
+    require(re.search(rb"(?m)^  Level:[ \t]+24\b", info), "Freesia silhouette did not retain the base filter")
+    require(encode("directional-silhouette", "--loopfilter-auto") == pair, "explicit filter did not bypass guard")
 
 
 def check_photo_search(small, photo, encoder, decoder, scratch):
@@ -177,7 +193,14 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
             "content-band did not distinguish protected blocks on the weaver")
     require(encode(photo, "--q", "95", *content) == encode(photo, "--q", "95"),
             "content-band edited an unsegmented photo")
-    directional = ("directional-balanced", "directional-edges", "directional-peak",
+    coarse = encode(photo, "--q", "20")
+    require(coarse == encode(photo, "--q", "20", "--photo-trial", "confident") !=
+            encode(photo, "--q", "20", "--loopfilter-auto"),
+            "coarse photo did not use confident deblocking or ignored explicit edge SSE")
+    require(coarse == encode(photo, "--q", "20", "--rdo-trace"), "tracing changed coarse photo filtering")
+    require(encode(photo, "--q", "75", "--loopfilter-auto") == default,
+            "confident deblocking leaked into normal quality")
+    directional = ("directional-balanced", "directional-edges", "directional-peak", "directional-silhouette",
                    "directional-pair", "directional-tight", "directional-retain",
                    "directional-rgb", "directional-boundary")
     for trial in directional:

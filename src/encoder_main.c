@@ -32,7 +32,7 @@ static void usage(const char* argv0) {
 	                 "  --partitions <1|2|4|8>  Number of VP8 token partitions. Default: 1\n"
 	                 "  --loopfilter | --lf    Enable fixed quantizer-based deblocking\n"
 	                 "  --no-loopfilter      Disable deblocking\n"
-	                 "  --loopfilter-auto    Select deblocking from reconstructed edges (bpred-rdo default)\n"
+	                 "  --loopfilter-auto    Use edge SSE without the low-quality photo detail tie-breaker\n"
 	                 "  --loopfilter-soft    Cap automatic deblocking at two thirds of the fixed level\n"
 	                 "  --rdo-legacy         Use the previous two-pass defaults instead of automatic photo tuning\n"
 	                 "  Automatic for bpred-rdo at q>0 with at least 262144 pixels and mean Y >= 64.\n"
@@ -179,7 +179,8 @@ static int has_photo_color(const EncYuv420Image* im) {
 
 typedef enum { PHOTO_DUMP, PHOTO_DARK, PHOTO_DISTILLED, PHOTO_DIRECTIONAL, PHOTO_PAIR } PhotoDecision;
 typedef enum {
-	DIR_OFF, DIR_ORIGINAL, DIR_BALANCED, DIR_EDGES, DIR_PEAK, DIR_PAIR, DIR_TIGHT, DIR_RETAIN, DIR_RGB, DIR_BOUNDARY
+	DIR_OFF, DIR_ORIGINAL, DIR_BALANCED, DIR_EDGES, DIR_PEAK, DIR_PAIR, DIR_TIGHT, DIR_RETAIN, DIR_RGB, DIR_BOUNDARY,
+	DIR_SILHOUETTE
 } DirectionalTrial;
 
 static int photo_detail(const EncYuv420Image* im, PhotoDecision decision) {
@@ -588,6 +589,7 @@ int main(int argc, char** argv) {
 		fmt_write_str(OS_STDERR, "error: trace/profile and gap/fixed shortlists are mutually exclusive\n");
 		return 2;
 	}
+	const unsigned confident = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE | ENC_FILTER_CONFIDENT;
 	if (trial) {
 		if (!automatic_search || mode != ENC_MODE_BPRED_RDO || trace_modes) {
 			fmt_write_str(OS_STDERR, "error: --photo-trial requires automatic bpred-rdo without tracing\n");
@@ -612,8 +614,7 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "stable")) tuning.filter_policy = ENC_FILTER_STABLE;
 		else if (!strcmp(trial, "gradient-stable")) tuning.filter_policy = ENC_FILTER_GRADIENT | ENC_FILTER_STABLE;
 		else if (!strcmp(trial, "detail-tie")) tuning.filter_policy = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE;
-		else if (!strcmp(trial, "confident"))
-			tuning.filter_policy = ENC_FILTER_DETAIL_TIE | ENC_FILTER_STABLE | ENC_FILTER_CONFIDENT;
+		else if (!strcmp(trial, "confident")) tuning.filter_policy = confident;
 		else if (!strcmp(trial, "adaptive-band")) tuning.spectral_quant = 2;
 		else if (!strcmp(trial, "content-band")) tuning.spectral_quant = 4;
 		else if (!strcmp(trial, "low-band")) tuning.spectral_quant = 3;
@@ -627,6 +628,7 @@ int main(int argc, char** argv) {
 		else if (!strcmp(trial, "directional-edges")) directional = DIR_EDGES;
 		else if (!strcmp(trial, "directional-peak")) directional = DIR_PEAK;
 		else if (!strcmp(trial, "directional-pair")) directional = DIR_PAIR;
+		else if (!strcmp(trial, "directional-silhouette")) directional = DIR_SILHOUETTE;
 		else if (!strcmp(trial, "directional-tight")) directional = DIR_TIGHT;
 		else if (!strcmp(trial, "directional-retain")) directional = DIR_RETAIN;
 		else if (!strcmp(trial, "directional-rgb")) directional = DIR_RGB;
@@ -743,13 +745,18 @@ int main(int argc, char** argv) {
 	}
 	int photo = automatic_search && mode == ENC_MODE_BPRED_RDO &&
 	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, PHOTO_DARK))));
+	if (photo && quality > 0 && quality < 25 && loopfilter_override < 0 && !tuning.filter_policy && !perceptual)
+		tuning.filter_policy = confident;
 	if (directional && !photo && quality >= (directional == DIR_ORIGINAL ? 1 : 2) &&
 	    (uint64_t)yuv.width * yuv.height >= 512u * 512u) {
 		photo = photo_detail(&yuv, PHOTO_DIRECTIONAL);
 		if (photo && directional != DIR_ORIGINAL) {
 			dark_edges = directional != DIR_BALANCED;
 			tuning.luma_peak = directional == DIR_PEAK;
-			if (directional == DIR_PAIR || directional == DIR_TIGHT || directional == DIR_RETAIN || directional == DIR_BOUNDARY) {
+			if (directional == DIR_SILHOUETTE && loopfilter_override < 0)
+				tuning.filter_policy = ENC_FILTER_SILHOUETTE;
+			if (directional == DIR_PAIR || directional == DIR_TIGHT || directional == DIR_RETAIN ||
+			    directional == DIR_BOUNDARY || directional == DIR_SILHOUETTE) {
 				tuning.edge_pair = 1;
 				tuning.tight_pair = directional == DIR_TIGHT;
 				tuning.retain_ac = directional == DIR_RETAIN;

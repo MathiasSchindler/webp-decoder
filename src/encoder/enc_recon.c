@@ -93,6 +93,22 @@ static inline int16_t rdo_quant_one_ac_deadzone_pct(int16_t c, int step, uint32_
 static inline void rdo_quantize4x4_inplace(int16_t coeffs[16], int dc_step, int ac_step, int quant_mode, uint32_t ac_deadzone_pct) {
 	if (!coeffs) return;
 	coeffs[0] = rdo_quant_one(coeffs[0], dc_step);
+#if defined(__ARM_NEON) && !defined(ENC_SCALAR_SSE)
+	if (quant_mode) {
+		// The low band has the smallest zero bin in both spectral modes.
+		const unsigned minimum = quant_mode == 1 ? ac_deadzone_pct : 70 - ac_deadzone_pct;
+		uint16x8_t lo = vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(coeffs)));
+		const uint16x8_t hi = vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(coeffs + 8)));
+		lo = vsetq_lane_u16(0, lo, 0);
+		const unsigned peak = vmaxvq_u16(vmaxq_u16(lo, hi));
+		if (minimum <= 99 && peak * 100u < (int64_t)ac_step * minimum) {
+			const int16_t dc = coeffs[0];
+			vst1q_s16(coeffs, vsetq_lane_s16(dc, vdupq_n_s16(0), 0));
+			vst1q_s16(coeffs + 8, vdupq_n_s16(0));
+			return;
+		}
+	}
+#endif
 	if (quant_mode == 2 || quant_mode == 3) {
 		// Keep weak low-frequency structure, trading off the upper diagonals.
 		for (int i = 1; i < 16; ++i) {
@@ -102,19 +118,6 @@ static inline void rdo_quantize4x4_inplace(int16_t coeffs[16], int dc_step, int 
 			coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, threshold);
 		}
 	} else if (quant_mode == 1) {
-#if defined(__ARM_NEON) && !defined(ENC_SCALAR_SSE)
-		// Skip the scalar loop only when every AC is strictly inside the zero bin.
-		uint16x8_t lo = vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(coeffs)));
-		const uint16x8_t hi = vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(coeffs + 8)));
-		lo = vsetq_lane_u16(0, lo, 0);
-		const unsigned peak = vmaxvq_u16(vmaxq_u16(lo, hi));
-		if (ac_deadzone_pct <= 99 && peak * 100u < (int64_t)ac_step * ac_deadzone_pct) {
-			const int16_t dc = coeffs[0];
-			vst1q_s16(coeffs, vsetq_lane_s16(dc, vdupq_n_s16(0), 0));
-			vst1q_s16(coeffs + 8, vdupq_n_s16(0));
-			return;
-		}
-#endif
 		for (int i = 1; i < 16; ++i) coeffs[i] = rdo_quant_one_ac_deadzone_pct(coeffs[i], ac_step, ac_deadzone_pct);
 	} else {
 		for (int i = 1; i < 16; ++i) coeffs[i] = rdo_quant_one(coeffs[i], ac_step);

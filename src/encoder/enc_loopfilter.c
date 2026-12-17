@@ -219,5 +219,8 @@ void enc_vp8_loopfilter_auto(uint8_t qindex, const EncYuv420Image* source, const
 				selected = i;
 		}
 	}
+	// Keep a level boost from widening the filter across a dark silhouette.
+	if ((policy & ENC_FILTER_SILHOUETTE) && hev_threshold(base) < 2 && hev_threshold(trials[selected].level) == 2)
+		selected = 0;
 	out->level = (uint8_t)trials[selected].level;
 }

@@ -21,6 +21,7 @@ enum {
 	ENC_FILTER_STABLE = 2,
 	ENC_FILTER_DETAIL_TIE = 4,
 	ENC_FILTER_CONFIDENT = 8,
+	ENC_FILTER_SILHOUETTE = 16,
 };
 
 // Deterministic loopfilter parameter selection.

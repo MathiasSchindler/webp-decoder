@@ -10,7 +10,18 @@ different corpora are not directly comparable.
 
 ## R27-R40 photographic trials
 
-**Opt-in; no change to unflagged encoding.** Windows ARM64 Clang -O3,
+**Current default:** R27-R29 `confident` is enabled for automatic photo
+search at q1-24. `--loopfilter-auto` pins the previous edge-SSE policy.
+Explicit filter settings, the perceptual preset, manual search and dark
+fallbacks retain their policies. `--photo-trial confident` still tests
+the tie-breaker above q24. See [promotion results](quality.md#coarse-photo-filter-promotion).
+
+`--photo-trial directional-silhouette` runs `directional-pair` but retains
+the base level when an automatic boost would cross from below 40 to 40
+or higher, changing the VP8 high-edge-variance threshold. This applies
+only on switched dark photos, without an explicit filter setting.
+
+**Original opt-in screen.** Windows ARM64 Clang -O3,
 base `644f433` (`9369b85b0a71`), screening `f8844b4cafed`, final
 `467174a5319d`. See [commands](quality.md#r27-r40-reproduction).
 The initial 3,528 outputs used q25/50/75/90, the same 49 development photos
@@ -130,7 +141,7 @@ matched. On eight confirmation originals, median paired S2 was +.053 at
 896 and unchanged at 1920; no integrated BA loss exceeded .05. At 896
 the worst individual BA loss on 11301841 fell from .336 to .264 (q50);
 146881886 still lost .182 at q75. The smaller benefit does not justify
-changing the default.
+changing the default at q25 and above.
 
 | 896, q25/50/75/90 | Set | S2 | BA | PSNR dB | BA losses >.05 |
 | --- | --- | ---: | ---: | ---: | ---: |

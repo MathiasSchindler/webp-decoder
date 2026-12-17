@@ -264,6 +264,48 @@ only 32/60 matches. Three rotated warm repeats on validation/confirm
 q20/40/75 gave median cycle ratios 1.055 content, 1.073 adaptive vs
 default. Keep both opt-in.
 
+### Coarse photo filter promotion
+
+The earlier screens used edge SSE as the baseline. As of this follow-up,
+automatic photo search uses `confident` at q1-24, not q0 or q25+.
+Use `--loopfilter-auto` to reproduce the old automatic filter. The
+promotion changes only filter selection: 405 of 1,368 outputs changed
+at 896px, none in length. All 1,368 new hashes matched the prior trial,
+all 1,368 overrides matched the old default, and all 342 q25+ controls
+and 154 mixed-quality 1920px outputs matched their expected branch.
+Across the 38 changed scenes, matched mean S2 +.432 and BA 3-norm
+-.00683 include unchanged q values. The local warnings documented above
+remain; the broader quality grid did not justify extending the policy.
+
+**R34.** Reassigning the dark block below Freesia's petal to the finer
+segment did not itself fix the contour. The same unfiltered pixels
+were blurred by level 48 instead of 24. A general gradient penalty
+introduced two regional warnings vs pair. Instead, `directional-silhouette`
+guards just automatic boosts across the upper HEV threshold. At 68178433
+q19, both files are 8,440 bytes. At (120,475), mean 8x8 BA fell from
+4.716 to 2.768 (default q20: 2.744); 16x16 fell from 3.407 to 2.328.
+The peak moved to (447,109), not eliminated. Reusing the same brackets
+on 18 switched photos gave 107/144 matches vs default, S2 +3.855,
+3-norm -.26565, four peak and zero regional warnings.
+
+Against pair directly, q2-35 changed 60/612 files across six scenes,
+all equal size. Among changed files, mean S2 +.317, peak -.077,
+3-norm -.01613 (58/60 better), worst 8x8 -.081. Maximum increases
+were .270 peak and .121 worst 8x8. This is a development screen, not
+60 independent scenes. Keep both directional options experimental.
+
+**R30.** On ARM64 the spectral quantizer now skips the scalar AC loop
+only if the largest magnitude is strictly below the smallest band
+threshold. With `--loopfilter-auto`, scalar and NEON builds each matched
+all 260 prior adaptive/content hashes. Six rotated warm repeats on 14
+validation/confirm inputs at 896px q20/40/75 (252 pairs per comparison)
+reduced median extra cycles vs same-build baseline from 7.21% to 3.59%
+for adaptive and 5.16% to 2.32% for content, unchanged peak memory vs
+each previous trial. With the **new default** on the five-quality grids
+above, content matched S2 / 3-norm were +.239 / -.01274 (43/70) and
++.261 / -.01419 (35/55). Each screen still had one peak warning and no
+regional warnings. The optimization is enabled; the trials remain opt-in.
+
 ### Reading rate and timing reports
 
 `ours-envelope` selects across our tested flags and quality values. Its

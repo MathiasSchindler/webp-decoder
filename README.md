@@ -120,6 +120,9 @@ Quality ranges from 0 to 100 and defaults to 75. Input must be non-interlaced
 supported. **Alpha is ignored**, so composite transparent images before
 encoding if the background matters. Output is always lossy and opaque.
 The default `bpred-rdo` mode selects deblocking from reconstructed edges.
+At q1-24, automatic photo search now favors a gentler filter on close
+scores when both sample halves agree. Use `--loopfilter-auto` to restore
+the previous edge-only selection.
 Use `--loopfilter` for fixed quantizer-based levels or `--no-loopfilter`
 to disable it. Other modes keep filtering off unless `--loopfilter` is set.
 

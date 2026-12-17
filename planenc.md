@@ -78,8 +78,8 @@ Current CLI:
 - `--bpred-rdo-signal entropy` estimates 4×4 mode signaling from the
   actual above and left VP8 modes. [Automatic photo search][photo] uses
   entropy; `--rdo-legacy` restores two passes and proxy signaling.
-- `--loopfilter-auto` selects a deblocking level from reconstructed edges
-  and is the `bpred-rdo` default. `--loopfilter` forces the fixed qindex
+- `--loopfilter-auto` pins edge-SSE selection without the q1-24 automatic
+  photo detail tie-breaker. `--loopfilter` forces the fixed qindex
   mapping, and `--no-loopfilter` disables deblocking.
 - `./build/encoder --segmentation <in.png> <out.webp>` opts into
   variance-based macroblock quantization in `bpred-rdo`.
@@ -144,10 +144,10 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R24 | Optimize perceptually important coefficients selectively | [P3 - Sparse edits tested][cycle2] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
 | R25 | Distill an offline perceptual teacher into integer rules | [P3 - Stump overfit][cycle2] | `scripts/fit_photo_policy.py`, `src/encoder_main.c` |
 | R26 | Optimize whole-image rate-distortion and target size | [P3 - Offline bounded search][cycle2] | `scripts/encode_budget.py`, `scripts/benchmark_encoder.py` |
-| R27 | Perceptual deblocking | [A - Detail tie-breaker measured; sharpness open][trials] | `src/encoder/enc_loopfilter.c` |
-| R28 | Stable filter selection | [A - Split-sample and HEV guards reduce but do not clear BA spikes][trials] | `src/encoder/enc_loopfilter.c` |
-| R29 | Resolution-aware perceptual tuning | [A - Photo gate tested across three scales][trials] | `src/encoder_main.c` |
-| R30 | Adaptive spectral quantization | [B - Low-band isolation still misses BA][trials] | `src/encoder/enc_recon.c` |
+| R27 | Perceptual deblocking | [A - Photo detail tie-breaker default q1-24; sharpness open][trials] | `src/encoder/enc_loopfilter.c` |
+| R28 | Stable filter selection | [A - Split-sample and HEV guards default on coarse photos][trials] | `src/encoder/enc_loopfilter.c` |
+| R29 | Resolution-aware perceptual tuning | [A - Coarse policy verified at 896 and 1920; no resolution cutoff][trials] | `src/encoder_main.c` |
+| R30 | Adaptive spectral quantization | [B - NEON zero-bin shortcut enabled; content-band opt-in][trials] | `src/encoder/enc_recon.c` |
 | R31 | Content-adaptive chroma correction | [B - Local correction gate improved PSNR][trials] | `src/encoder/enc_chroma.c` |
 | R32 | Quantization-aware chroma correction | [B - Segment reconstruction improves PSNR; BA mixed][trials] | `src/encoder/enc_recon.c` |
 | R33 | Local bit allocation | [B - Weak S2 gain; BA regressed][trials] | `src/encoder/enc_recon.c` |
@@ -634,9 +634,10 @@ Use the [perceptual promotion screen](quality.md#perceptual-diagnostics-and-prom
 to separate peak-only warnings from regional damage and compare pooled
 Butteraugli with S2, CVVDP and IW-SSIM. A peak warning calls for review,
 not a veto by itself. The [matched-size follow-up](quality.md#matched-size-follow-up-for-r27-r37)
-and [crop inspection](quality.md#peak-inspection-and-content-band) found
-subtle filter differences but a local R34 loss at the lower petal of
-68178433 q20. Filter score reuse is byte-exact on the screen. R30
+and [crop inspection](quality.md#peak-inspection-and-content-band) led to
+[coarse photo promotion and an R34 filter guard](quality.md#coarse-photo-filter-promotion).
+`directional-silhouette` addresses the lower petal of 68178433 q20;
+the remaining peak is on the upper petal. R30
 `content-band` remains opt-in pending lower cost and review of 165214832
 q40 and 44822854 q20. R34/R37 still need independent switched scenes.
 
