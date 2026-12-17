@@ -178,6 +178,9 @@ static int has_photo_color(const EncYuv420Image* im) {
 }
 
 typedef enum { PHOTO_DUMP, PHOTO_DARK, PHOTO_DISTILLED, PHOTO_DIRECTIONAL, PHOTO_PAIR } PhotoDecision;
+typedef enum {
+	DIR_OFF, DIR_ORIGINAL, DIR_BALANCED, DIR_EDGES, DIR_PEAK, DIR_PAIR, DIR_RGB, DIR_BOUNDARY
+} DirectionalTrial;
 
 static int photo_detail(const EncYuv420Image* im, PhotoDecision decision) {
 	unsigned dark = 0, count = 0, brightness = 0, edges = 0, active = 0;
@@ -220,7 +223,8 @@ int main(int argc, char** argv) {
 	int automatic_search = 1;
 	const char* trial = NULL;
 	int perceptual = 0;
-	int smooth = 0, directional = 0, chroma_gate = 0, fitted_pair = 0, chroma_target = 0;
+	int smooth = 0, chroma_gate = 0, fitted_pair = 0, chroma_target = 0;
+	DirectionalTrial directional = DIR_OFF;
 	int classes = 2, iterations = 0, force = 0, guard = 0, dump = 0, distilled = 0, photo_lambda = 7;
 	EncMode mode = ENC_MODE_BPRED_RDO;
 	EncVp8TokenProbsMode token_probs_mode = ENC_VP8_TOKEN_PROBS_ADAPTIVE;
@@ -617,9 +621,13 @@ int main(int argc, char** argv) {
 			iterations = 1;
 			chroma_gate = !strcmp(trial, "chroma-step") ? 2 : 1;
 		} else if (!strcmp(trial, "allocation")) tuning.local_lambda = 2;
-		else if (!strcmp(trial, "directional")) directional = 1;
-		else if (!strcmp(trial, "directional-balanced")) directional = quality >= 2 ? 2 : 0;
-		else if (!strcmp(trial, "directional-edges")) directional = quality >= 2 ? 3 : 0;
+		else if (!strcmp(trial, "directional")) directional = DIR_ORIGINAL;
+		else if (!strcmp(trial, "directional-balanced")) directional = DIR_BALANCED;
+		else if (!strcmp(trial, "directional-edges")) directional = DIR_EDGES;
+		else if (!strcmp(trial, "directional-peak")) directional = DIR_PEAK;
+		else if (!strcmp(trial, "directional-pair")) directional = DIR_PAIR;
+		else if (!strcmp(trial, "directional-rgb")) directional = DIR_RGB;
+		else if (!strcmp(trial, "directional-boundary")) directional = DIR_BOUNDARY;
 		else if (!strcmp(trial, "smooth-map")) smooth = 1;
 		else if (!strcmp(trial, "uv-discount")) tuning.uv_discount = 1;
 		else if (!strcmp(trial, "tail")) tuning.tail_edit = 1;
@@ -732,10 +740,25 @@ int main(int argc, char** argv) {
 	}
 	int photo = automatic_search && mode == ENC_MODE_BPRED_RDO &&
 	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, PHOTO_DARK))));
-	if (directional && !photo && quality > 0 && (uint64_t)yuv.width * yuv.height >= 512u * 512u) {
+	if (directional && !photo && quality >= (directional == DIR_ORIGINAL ? 1 : 2) &&
+	    (uint64_t)yuv.width * yuv.height >= 512u * 512u) {
 		photo = photo_detail(&yuv, PHOTO_DIRECTIONAL);
-		if (photo && directional >= 2) {
-			dark_edges = directional == 3;
+		if (photo && directional != DIR_ORIGINAL) {
+			dark_edges = directional != DIR_BALANCED;
+			tuning.luma_peak = directional == DIR_PEAK;
+			if (directional == DIR_PAIR || directional == DIR_BOUNDARY) {
+				tuning.edge_pair = 1;
+				tuning.close_lookahead = 1;
+				lookahead = 2;
+			}
+			if (directional == DIR_RGB || directional == DIR_BOUNDARY) {
+				EncVp8LoopFilterParams estimate;
+				enc_vp8_loopfilter_from_qindex((uint8_t)base_q, &estimate);
+				tuning.score_rgb = img.data;
+				tuning.rgb_channels = img.channels;
+				tuning.score_filter_level = loopfilter_override == 0 ? 0 :
+				    soft_filter ? (2 * estimate.level + 1) / 3 : estimate.level;
+			}
 			photo_lambda = 6;
 			strength = dark_edges ? base_q / 12 : 2;
 		}

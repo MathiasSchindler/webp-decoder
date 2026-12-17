@@ -151,7 +151,7 @@ remain future work; these experiments add no decoder or runtime dependency.
 | R31 | Content-adaptive chroma correction | [B - Local correction gate improved PSNR][trials] | `src/encoder/enc_chroma.c` |
 | R32 | Quantization-aware chroma correction | [B - Segment reconstruction improves PSNR; BA mixed][trials] | `src/encoder/enc_recon.c` |
 | R33 | Local bit allocation | [B - Weak S2 gain; BA regressed][trials] | `src/encoder/enc_recon.c` |
-| R34 | Photographic policy selection | [C - Spatial edge protection reduces spikes; 1920 q6 outlier][trials] | `src/encoder_main.c`, `src/encoder/enc_segmentation.c` |
+| R34 | Photographic policy selection | [C - Pair improves curves; street-lamp and q6 spikes remain][trials] | `src/encoder_main.c`, `src/encoder/enc_segmentation.c`, `src/encoder/enc_recon.c` |
 | R35 | Segmentation boundaries | [C - Isolated-ID smoothing neutral][trials] | `src/encoder/enc_segmentation.c` |
 | R36 | Decision-specific RD costs | [C - UV discount screened; full fit open][trials] | `src/encoder/enc_recon.c` |
 | R37 | Selective coefficient rounding | [C - Tail removal negligible][trials] | `src/encoder/enc_recon.c`, `src/encoder/enc_vp8_tokens.c` |
@@ -682,10 +682,10 @@ spatial bit maps and rate drift; verify neutral-scale byte parity.
 
 ### R34 - Improve photographic policy selection
 
-Use `--hotspots` to isolate prediction and coefficient differences for
-120022105 at 1920 q6 near (861,778). The block already receives finer
-quantization; compare balanced and edge-protected reconstruction there.
-Reserve new dark originals before promotion.
+Pair lookahead and internal-edge RGB scoring tested on 19 new terrestrial
+originals (ten switched). Check matched-size crops for 120022105 at 1920
+q6 and Lisbon street lamps q25. Compare actual frame filtering against
+the local proxy. Recover the measured 3% unflagged overhead before release.
 
 Compare R14 residual and direction features against brightness/size and
 both forced branches. Measure regret on stars, noise, hair, feathers and

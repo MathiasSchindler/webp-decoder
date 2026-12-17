@@ -64,6 +64,20 @@ static int hev_threshold(int level) {
 	return (level >= 15) + (level >= 40);
 }
 
+void enc_vp8_filter_internal(uint8_t* pixels, int width, int height, int level) {
+	if (!level) return;
+	for (int direction = 0; direction < 2; direction++) {
+		const int step = direction ? width : 1;
+		for (int edge = 4; edge < (direction ? height : width); edge += 4) {
+			for (int i = 0; i < (direction ? width : height); i++) {
+				uint8_t* q = pixels + edge * step + i * (direction ? 1 : width);
+				if (vp8_lf_normal_threshold(q, step, level, level))
+					vp8_lf_filter_common(q, step, vp8_lf_high_edge_variance(q, step, hev_threshold(level)));
+			}
+		}
+	}
+}
+
 static void score_edge(const uint8_t* source, int source_step, const uint8_t* recon, int recon_step,
                        int mb_edge, unsigned policy, FilterTrial trials[FILTER_TRIAL_COUNT]) {
 	uint8_t original[8], before[8];

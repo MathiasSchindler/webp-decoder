@@ -187,6 +187,96 @@ to 10.799 (balanced 7.917), despite a lower global 3-norm and 3.9% more
 bytes. The peak at (861,778) is already in a protected block. Do not
 promote based on curve averages alone. See [spatial reproduction](quality.md#r27-r40-reproduction).
 
+**R34 localized RDO (`directional-peak`, opt-in).** Start from
+`directional-edges`. In protected macroblocks with chroma detail >=8,
+add 4 times the squared excess of the worst absolute luma error over
+12 per reconstructed 4x4, both for I16 and B_PRED. Retain the two best
+B_PRED predictors. For each with excess error, retry the strongest
+discarded AC at magnitude one if it reaches a third of the signaled step.
+Refine DC and require both a smaller peak and lower distortion plus
+estimated token cost. Commit the winner before predicting its neighbours.
+This is a local proxy, not Butteraugli in the encoder.
+
+At 120022105 1920 q6, MB 3797, default/balanced/edges all used B_PRED,
+UV DC and V DCs 0,0,1,1. The luma predictor immediately left of the
+peak was DC/LD/TM respectively. Disabling filtering reduced edges BA
+from 10.799 to 9.782, still above default 8.555. A chroma-only retry
+gave 10.803; the final luma trial gave 9.327 (25,734 vs 25,154 bytes
+for edges). A stricter luma activity gate gave 9.245 but increased the
+number of severe regressions elsewhere.
+
+Windows ARM64 -O3 `94ed99876178`. Union of the two grids above; medians
+of matched-byte curves vs default. Last columns count equal-q losses
+vs default, excluding q0/1 bypasses. Fresh results exclude eight
+byte-identical controls; four of five switched scenes depict Saturn.
+
+| Set / trial | S2 | BA | PSNR dB | Matched-S2 bytes | BA >+.05 | BA >+.35 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 14 sizes / edges | +2.452 | -.783 | +.854 | -8.25% | 8/292 | 2/292 |
+| 14 sizes / peak | +2.015 | -.751 | +.837 | -7.81% | 16/292 | 4/292 |
+| 5 fresh / edges | +5.264 | -.698 | +1.695 | -16.76% | 13/40 | 4/40 |
+| 5 fresh / peak | +5.181 | -.627 | +1.687 | -16.80% | 14/40 | 4/40 |
+
+Four rotated warm repeats at 896 q25/75 on eight switched originals vs
+prior default: wall/cycles/peak working set .784/.773/1.001 for edges,
+.804/.795/1.001 for peak, 1.022/1.014/1.000 for unflagged. Final build
+replayed all 1,272 hashes including archived controls; Commons smoke
+and dwebp parity passed. No promotion: the local fix reduces the worst
+loss but does not improve overall on edges. Inspect post-filter RGB and
+neighbour propagation before increasing the penalty.
+
+**R34 boundary and display trials (opt-in).** All three start from
+`directional-edges`, not `directional-peak`, and only change search in
+the finer segment. `directional-pair` compares the two best left predictors
+when their costs differ by at most one lambda. It predicts the right
+4x4 again for each reconstructed left edge, including its mode and token
+context. The right block is searched normally after committing the left.
+`directional-rgb` rescores the best I16 vs B_PRED using reconstructed UV
+and RGB error against the input, retaining the dry-run rate. The score
+uses RGB SSE / 4 to approximate the scale of studio-range luma SSE.
+`directional-boundary` combines both and also rescores the 8x4 pairs in RGB.
+
+Display scoring filters scratch pixels only; intra prediction still sees
+unfiltered neighbours. The proxy applies normal vertical then horizontal
+internal edges, using the fixed qindex level before frame auto selection
+(zero if disabled, capped for soft). Chroma is filtered per 8x8 plane and
+upsampled with the decoder routine. Tile edges replicate chroma; external
+macroblock filtering and subsequent row interactions are not simulated.
+Partial macroblocks retain luma scoring. Final metrics use decoded files,
+not the proxy.
+
+Windows ARM64 -O3 `b42ab442e7fb`. Pooled 14 prior image sizes as above;
+19 additional terrestrial Commons originals at 896, ten switched. Nine
+controls stayed byte-identical at all eight settings. Medians vs default
+on switched images, matched-byte scores and matched-S2 rate. Last columns
+are **equal-q** BA regressions, excluding q0/1 bypasses.
+
+| Set / trial | S2 | BA | PSNR dB | Matched-S2 bytes | BA >+.05 | BA >+.35 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prior / edges | +2.452 | -.783 | +.854 | -8.25% | 8/292 | 2/292 |
+| Prior / pair | +2.476 | -.737 | +.874 | -8.86% | 14/292 | 4/292 |
+| Prior / rgb | +2.439 | -.767 | +.856 | -8.34% | 11/292 | 3/292 |
+| Prior / boundary | +2.468 | -.716 | +.889 | -8.68% | 15/292 | 8/292 |
+| Terrestrial / edges | +3.578 | -.614 | +.999 | -12.54% | 13/80 | 4/80 |
+| Terrestrial / pair | +3.649 | -.648 | +1.011 | -12.64% | 7/80 | 2/80 |
+| Terrestrial / rgb | +3.541 | -.595 | +.999 | -12.51% | 10/80 | 4/80 |
+| Terrestrial / boundary | +3.610 | -.556 | +1.024 | -12.45% | 10/80 | 5/80 |
+
+Pair improved all three curve metrics on all 24 switched image sizes,
+but the street lamps q25 BA loss reached +2.131 at 11.2% fewer bytes.
+At 120022105 1920 q6, BA was 8.555 default, 10.799 edges, 10.727 pair,
+10.794 rgb and 10.424 boundary. No promotion. Check matched-size crops
+and the final frame filter before spending more time on local RGB SSE.
+
+Six rotated warm repeats at q25/75, 896, median wall ratios vs previous
+unflagged `94ed99876178` (eight prior / ten new originals): edges
+.804/.793, pair .891/.845, rgb .851/.807, boundary .910/.852. Unflagged
+bytes matched but wall was 1.034/1.031 and cycles 1.039/1.039. Peak working
+set ratios stayed within .2% of baseline. Recover this overhead before
+release. Replayed 2,360 hashes including archived controls; Commons smoke,
+dwebp parity and benchmark tests passed. Wasm and Linux x86-64 linked
+but were not run. See [reproduction](quality.md#r27-r40-reproduction).
+
 **R39 `fitted-pair`.** Fit R30 vs R38 at 896 (28 training, six validation).
 Choose close-pair for integer mean block activity <=39, adaptive-band
 otherwise. All 136 C outputs matched the selected hashes. Validation mean

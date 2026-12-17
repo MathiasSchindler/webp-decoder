@@ -6,6 +6,7 @@
 #include "../vp8/vp8_pred.h"
 #include "../vp8/vp8_partitions.h"
 #include "../vp8/vp8_transform.h"
+#include "../vp8/vp8_yuv_rgb.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -656,7 +657,7 @@ typedef struct {
 	int dc_step, ac_step, quant_dc, quant_ac, quant_mode;
 	uint32_t deadzone;
 	int use_entropy_rate;
-	int fractional, texture, frequency, weight;
+	int fractional, texture, frequency, weight, peak;
 } EncBpredSearch;
 
 typedef struct {
@@ -708,6 +709,67 @@ static uint32_t rate_penalty(uint32_t lambda, uint32_t q8, int fractional) {
 	return cost > UINT32_MAX ? UINT32_MAX : (uint32_t)cost;
 }
 
+static void reconstruct_uv(uint8_t* dst, uint32_t stride, const uint8_t pred[64],
+                           const int16_t coeff[4][16], const EncVp8QuantFactors* qf) {
+	for (unsigned n = 0; n < 4; n++) {
+		int16_t res[16];
+		int has_ac = 0;
+		for (unsigned i = 1; i < 16; i++) has_ac |= coeff[n][i] != 0;
+		if (has_ac) {
+			int16_t deq[16];
+			for (unsigned i = 0; i < 16; i++) deq[i] = coeff[n][i];
+			dequant4x4_inplace(deq, qf->uv_dc, qf->uv_ac);
+			inv_dct4x4(deq, res);
+		} else {
+			vp8_inv_dct4x4_dc_only((int16_t)(coeff[n][0] * qf->uv_dc), res);
+		}
+		const unsigned bx = (n & 1) * 4, by = (n >> 1) * 4;
+		for (unsigned dy = 0; dy < 4; dy++) {
+			uint8_t* row = dst + (by + dy) * stride + bx;
+			for (unsigned dx = 0; dx < 4; dx++)
+				row[dx] = clamp255_i32(pred[(by + dy) * 8 + bx + dx] + res[dy * 4 + dx]);
+		}
+	}
+}
+
+// Simulate internal edges on scratch pixels only. Later macroblocks must
+// still predict from unfiltered reconstruction, not the display image.
+static uint32_t display_error(const EncBpredRdoTuning* tuning, const uint8_t* input, unsigned stride,
+                              const uint8_t* luma, unsigned y_stride, const uint8_t* u, const uint8_t* v,
+                              unsigned width, unsigned height) {
+	uint8_t y[256], rgb[16 * 3 * 2];
+	for (unsigned i = 0; i < height; i++) memcpy(y + i * width, luma + i * y_stride, width);
+	enc_vp8_filter_internal(y, width, height, tuning->score_filter_level);
+	uint32_t error = 0;
+	for (unsigned row = 0; row < height;) {
+		const int pair = row && row + 1 < height;
+		const unsigned a = row / 2 * 8, b = pair ? a + 8 : a;
+		const uint8_t* line = y + row * width;
+		vp8_upsample_rgb_line_pair(line, pair ? line + width : NULL, u + a, v + a, u + b, v + b,
+		                           rgb, pair ? rgb + 48 : NULL, width);
+		for (int j = 0; j <= pair; j++) {
+			const uint8_t* src = input + (row + j) * stride;
+			for (unsigned x = 0; x < width; x++) {
+				for (unsigned c = 0; c < 3; c++) {
+					const int d = src[x * tuning->rgb_channels + c] - rgb[j * 48 + 3 * x + c];
+					error += d * d;
+				}
+			}
+		}
+		row += pair ? 2 : 1;
+	}
+	return error / 4; // Three channels, with studio-range luma expanded to RGB.
+}
+
+static uint32_t peak_error(const uint8_t src[16], const uint8_t pred[16], const int16_t res[16]) {
+	int peak = 12;
+	for (int i = 0; i < 16; i++) {
+		const int error = magnitude_i16(src[i] - clamp255_i32(pred[i] + res[i]));
+		if (error > peak) peak = error;
+	}
+	return 4u * (peak - 12) * (peak - 12);
+}
+
 static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t src[16], const uint8_t a[9],
                            const uint8_t left[4], const uint16_t* mode_bits, unsigned left_has,
                            unsigned above_has, Vp8BMode mode, uint32_t cutoff, EncBpredCandidate* cand,
@@ -746,6 +808,7 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 		return 0;
 	}
 	if (search->texture) sse += texture_error(src, cand->pred, cand->res) * search->texture / 16;
+	if (search->peak) sse += peak_error(src, cand->pred, cand->res);
 	if (search->frequency) sse += frequency_error(src, cand->pred, cand->res, search->frequency, search->weight);
 	cand->distortion = sse;
 	// Each coefficient contributes fewer than 32 decisions of at most 8 bits;
@@ -768,6 +831,36 @@ static inline int bpred_candidate(const EncBpredSearch* search, const uint8_t sr
 	cand->mode = mode;
 	cand->cost = sse + signal + rate;
 	return 1;
+}
+
+static uint64_t lookahead_cost(const EncBpredSearch* search, const EncBpredCandidate* branch,
+                               const uint8_t next[16], const uint8_t above[9], const uint16_t* bits,
+                               unsigned above_has, const EncBpredRdoTuning* tuning, const uint8_t* input,
+                               unsigned stride, const uint8_t* u, const uint8_t* v) {
+	uint8_t left[4];
+	for (unsigned y = 0; y < 4; y++) {
+		const unsigned p = 4 * y + 3;
+		left[y] = clamp255_i32(branch->pred[p] + branch->res[p]);
+	}
+	uint32_t next_cost = UINT32_MAX;
+	EncBpredCandidate neighbour;
+	for (Vp8BMode m = B_DC_PRED; m <= B_HU_PRED; m++) {
+		EncBpredCandidate trial;
+		if (bpred_candidate(search, next, above, left, bits, branch->has, above_has, m, next_cost, &trial, NULL) &&
+		    trial.cost < next_cost) {
+			next_cost = trial.cost;
+			if (input) neighbour = trial;
+		}
+	}
+	uint64_t pair = (uint64_t)branch->cost + next_cost;
+	if (!input || next_cost == UINT32_MAX) return pair;
+	uint8_t tile[32];
+	for (unsigned k = 0; k < 16; k++) {
+		const unsigned pos = k / 4 * 8 + k % 4;
+		tile[pos] = clamp255_i32(branch->pred[k] + branch->res[k]);
+		tile[pos + 4] = clamp255_i32(neighbour.pred[k] + neighbour.res[k]);
+	}
+	return pair - branch->distortion - neighbour.distortion + display_error(tuning, input, stride, tile, 8, u, v, 8, 4);
 }
 
 static void keep_bpred_candidate(EncBpredCandidate* best, unsigned width, unsigned* count,
@@ -872,6 +965,39 @@ static void try_chroma_target(const uint8_t* target, const EncYuv420Image* im, u
 	    before + sse4x4_src_vs_recon(src, pred, res)) return;
 	memcpy(coeff, trial, sizeof(trial));
 	memcpy(res, after, sizeof(after));
+}
+
+// Retry the largest discarded AC before committing the predictor to its neighbours.
+static void retry_peak(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
+                       unsigned left, unsigned above) {
+	const uint32_t penalty = peak_error(src, best->pred, best->res);
+	if (!penalty) return;
+	int16_t trial[16], after[16];
+	enc_vp8_ftransform4x4(src, 4, best->pred, 4, trial);
+	int index = 0;
+	for (int i = 1; i < 16; i++) {
+		if (!best->coeff[i] && (!index || magnitude_i16(trial[i]) > magnitude_i16(trial[index]))) index = i;
+	}
+	if (!index || 3 * magnitude_i16(trial[index]) < search->ac_step) return;
+	const int sign = trial[index] < 0 ? -1 : 1;
+	memcpy(trial, best->coeff, sizeof(trial));
+	trial[index] = sign;
+	refine_dc_quant4x4(trial, search->dc_step, search->ac_step, src, best->pred, after);
+	const uint32_t next = peak_error(src, best->pred, after);
+	if (next >= penalty) return;
+	const uint32_t old_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left, above, best->coeff, NULL, search->probs);
+	const uint32_t new_bits = enc_vp8_estimate_keyframe_block_token_bits_q8_probs(
+	    3, 0, left, above, trial, NULL, search->probs);
+	const uint32_t distortion = next + sse4x4_src_vs_recon(src, best->pred, after);
+	const uint32_t cost = distortion + rate_penalty(search->lambda, new_bits, 1);
+	const uint32_t previous = best->distortion + rate_penalty(search->lambda, old_bits, 1);
+	if (cost >= previous) return;
+	best->cost -= previous - cost;
+	memcpy(best->coeff, trial, sizeof(trial));
+	memcpy(best->res, after, sizeof(after));
+	best->distortion = distortion;
+	best->has = 1;
 }
 
 static int edit_ac(EncBpredCandidate* best, const EncBpredSearch* search, const uint8_t src[16],
@@ -2499,15 +2625,34 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			}
 			const uint32_t lambda_i4 = tuning && tuning->step_lambda ?
 			    rdo_lambda_from_qindex((uint8_t)((qf.y1_dc + qf.y1_ac) / 2), lambda_mul, lambda_div) : lambda_y;
+			const int protected_edge = segmentation && segmentation->dq[segment] < 0;
+			const unsigned lookahead = tuning && (!tuning->edge_pair || protected_edge) ? tuning->lookahead_width : 0;
+			uint8_t* u = recon.u + (size_t)uy0 * recon.uv_stride + ux0;
+			uint8_t* v = recon.v + (size_t)uy0 * recon.uv_stride + ux0;
+			reconstruct_uv(u, recon.uv_stride, pred_u8, best_ublk, &qf);
+			reconstruct_uv(v, recon.uv_stride, pred_v8, best_vblk, &qf);
+			const int display = tuning && tuning->score_rgb && protected_edge && x0 + 16 <= w && y0 + 16 <= h;
+			uint8_t uf[64], vf[64];
+			if (display) {
+				for (unsigned i = 0; i < 8; i++) {
+					memcpy(uf + i * 8, u + i * recon.uv_stride, 8);
+					memcpy(vf + i * 8, v + i * recon.uv_stride, 8);
+				}
+				enc_vp8_filter_internal(uf, 8, 8, tuning->score_filter_level);
+				enc_vp8_filter_internal(vf, 8, 8, tuning->score_filter_level);
+			}
+			const int peak = tuning && tuning->luma_peak && protected_edge &&
+			    enc_photo_features(yuv, x0, y0).chroma >= 8;
 			const EncBpredSearch search = {coeff_probs_override, sample, lambda_i4,
 			    qf.y1_dc, qf.y1_ac, quant.y1_dc, quant.y1_ac, y_quant_mode, y_deadzone, use_entropy_rate,
-			    fractional, tuning ? tuning->texture : 0, tuning ? tuning->frequency : 0, weight};
+			    fractional, tuning ? tuning->texture : 0, tuning ? tuning->frequency : 0, weight, peak};
 			const unsigned gap = tuning ? tuning->shortlist_gap_pct : 0;
 			const int trace = tuning && tuning->trace_modes &&
 			    (mb_index & 127u) == ((mb_index >> 7) * 73u & 127u);
 
 			// --- I16 (16x16) with quant-aware RDO ---
 			uint32_t best_cost_i16 = 0xFFFFFFFFu;
+			uint32_t best_i16_sse = 0;
 			Vp8I16Mode best_i16_mode = VP8_I16_DC_PRED;
 			int16_t best_i16_y2[16];
 			int16_t best_i16_yblk[16][16];
@@ -2643,6 +2788,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					const uint32_t bx = (uint32_t)(n & 3) * 4u;
 					const uint32_t by = (uint32_t)(n >> 2) * 4u;
 					pred16_fill4x4(ref4, pred_tmp, bx, by);
+					if (search.peak) sse_mb += peak_error(source_y[n], ref4, res);
 					if (search.texture) sse_mb += texture_error(source_y[n], ref4, res) * search.texture / 16;
 					if (search.frequency) sse_mb += frequency_error(source_y[n], ref4, res, search.frequency, weight);
 					for (uint32_t dy = 0; dy < 4; ++dy) {
@@ -2662,6 +2808,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				if (!best_i16_inited || cost < best_cost_i16) {
 					best_i16_inited = 1;
 					best_cost_i16 = cost;
+					best_i16_sse = sse_mb;
 					best_i16_mode = mode;
 					for (int i = 0; i < 16; ++i) best_i16_y2[i] = y2[i];
 					for (int n = 0; n < 16; ++n) {
@@ -2729,8 +2876,7 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 					    (contexts || trace) ? top[mbx].y[sb_c] : 0;
 					const uint8_t left_has_ctx = sb_c || contexts ? incoming_l : 0;
 					const uint8_t above_has_ctx = sb_r || contexts ? incoming_a : 0;
-					const unsigned beam = tuning && tuning->lookahead_width > 1 && !(sb_c & 1u) &&
-					    sx + 4 < w ? tuning->lookahead_width : 1;
+					const unsigned beam = lookahead > 1 && !(sb_c & 1u) && sx + 4 < w ? lookahead : search.peak ? 2 : 1;
 
 					int cand_modes_sorted[10];
 					int cand_modes_count = 0;
@@ -2843,30 +2989,27 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 						return -1;
 					}
 					unsigned winner = 0;
-					if (count > 1 && (!tuning->close_lookahead ||
+					if (search.peak) {
+						for (unsigned i = 0; i < count; i++) {
+							retry_peak(&candidates[i], &search, src4, left_has_ctx, above_has_ctx);
+							if (candidates[i].cost < candidates[winner].cost) winner = i;
+						}
+					} else if (count > 1 && (!tuning->close_lookahead ||
 					    candidates[1].cost - candidates[0].cost <= lambda_i4)) {
-						uint8_t next[16], above[9], left[4];
+						uint8_t next[16], above[9];
 						fill4x4_clamped(next, yuv->y, yuv->y_stride, w, h, sx + 4, sy);
 						bpred_above(&recon, sx + 4, sy, x0, y0, sb_c + 1, above);
 						const unsigned a = sb_r ? cand_b_modes[blk - 3] : mby ?
 						    rdo_neighbor_bmode(y_modes, b_modes, mb_index - mb_cols, 13u + sb_c) : B_DC_PRED;
 						const unsigned above_has = sb_r ? y_has_sel[sb_r - 1][sb_c + 1] : 0;
+						const unsigned offset = sb_r * 16 + sb_c * 2;
+						const uint8_t* input = display ? tuning->score_rgb + ((size_t)sy * w + sx) * tuning->rgb_channels : NULL;
 						uint64_t best_pair = UINT64_MAX;
 						for (unsigned i = 0; i < count; i++) {
 							const EncBpredCandidate* branch = &candidates[i];
-							for (unsigned y = 0; y < 4; y++) {
-								const unsigned p = 4 * y + 3;
-								left[y] = clamp255_i32(branch->pred[p] + branch->res[p]);
-							}
-							uint32_t next_cost = UINT32_MAX;
 							const uint16_t* bits = use_entropy_signal ? bmode_bits_q8[a][branch->mode] : NULL;
-							for (Vp8BMode m = B_DC_PRED; m <= B_HU_PRED; m++) {
-								EncBpredCandidate trial;
-								if (bpred_candidate(&search, next, above, left, bits, branch->has,
-								                    above_has, m, next_cost, &trial, NULL) && trial.cost < next_cost)
-									next_cost = trial.cost;
-							}
-							const uint64_t pair = (uint64_t)branch->cost + next_cost;
+							const uint64_t pair = lookahead_cost(&search, branch, next, above, bits, above_has,
+							    tuning, input, w * tuning->rgb_channels, uf + offset, vf + offset);
 							if (pair < best_pair) {
 								best_pair = pair;
 								winner = i;
@@ -2976,6 +3119,14 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 			}
 
 			int choose_i16 = stopped || best_cost_i16 < cost_bpred_cmp;
+			if (display && !stopped && best_i16_inited) {
+				const uint8_t* input = tuning->score_rgb + ((size_t)y0 * w + x0) * tuning->rgb_channels;
+				const unsigned stride = w * tuning->rgb_channels;
+				const uint8_t* bp = recon.y + (size_t)y0 * recon.y_stride + x0;
+				const uint32_t i16_error = display_error(tuning, input, stride, best_i16_recon_y, 16, uf, vf, 16, 16);
+				const uint32_t bp_error = display_error(tuning, input, stride, bp, recon.y_stride, uf, vf, 16, 16);
+				choose_i16 = best_cost_i16 - best_i16_sse + i16_error < cost_bpred_cmp - partial_sse + bp_error;
+			}
 			int16_t* mbdst = out + mb_index * coeffs_per_mb;
 			int16_t* ydst = mbdst + 16;
 			if (choose_i16) {
@@ -3035,41 +3186,6 @@ static int enc_vp8_encode_bpred_uv_rdo_inloop_pass(const EncYuv420Image* yuv,
 				else memcpy(saved, edges, 32);
 			}
 
-			// Reconstruct U/V.
-			for (int n = 0; n < 4; ++n) {
-				int16_t block_coeffs[16];
-				for (int i = 0; i < 16; ++i) block_coeffs[i] = best_ublk[n][i];
-				dequant4x4_inplace(block_coeffs, qf.uv_dc, qf.uv_ac);
-				int16_t res[16];
-				inv_dct4x4(block_coeffs, res);
-				const uint32_t bx = (uint32_t)(n & 1) * 4u;
-				const uint32_t by = (uint32_t)(n >> 1) * 4u;
-				for (uint32_t dy = 0; dy < 4; ++dy) {
-					uint8_t* row = recon.u + (size_t)(uy0 + by + dy) * recon.uv_stride + (size_t)(ux0 + bx);
-					for (uint32_t dx = 0; dx < 4; ++dx) {
-						uint8_t p = pred_u8[(by + dy) * 8u + (bx + dx)];
-						int32_t v = (int32_t)p + (int32_t)res[(int)(dy * 4u + dx)];
-						row[dx] = clamp255_i32(v);
-					}
-				}
-			}
-			for (int n = 0; n < 4; ++n) {
-				int16_t block_coeffs[16];
-				for (int i = 0; i < 16; ++i) block_coeffs[i] = best_vblk[n][i];
-				dequant4x4_inplace(block_coeffs, qf.uv_dc, qf.uv_ac);
-				int16_t res[16];
-				inv_dct4x4(block_coeffs, res);
-				const uint32_t bx = (uint32_t)(n & 1) * 4u;
-				const uint32_t by = (uint32_t)(n >> 1) * 4u;
-				for (uint32_t dy = 0; dy < 4; ++dy) {
-					uint8_t* row = recon.v + (size_t)(uy0 + by + dy) * recon.uv_stride + (size_t)(ux0 + bx);
-					for (uint32_t dx = 0; dx < 4; ++dx) {
-						uint8_t p = pred_v8[(by + dy) * 8u + (bx + dx)];
-						int32_t v = (int32_t)p + (int32_t)res[(int)(dy * 4u + dx)];
-						row[dx] = clamp255_i32(v);
-					}
-				}
-			}
 		}
 	}
 

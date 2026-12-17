@@ -27,6 +27,8 @@ enum {
 // This is intentionally a simple heuristic for now, but mirrors the general
 // VP8 intent: stronger filtering at lower quality (higher qindex).
 void enc_vp8_loopfilter_from_qindex(uint8_t qindex, EncVp8LoopFilterParams* out);
+// Normal VP8 subblock edges on a packed, 4-pixel-aligned scratch tile.
+void enc_vp8_filter_internal(uint8_t* pixels, int width, int height, int level);
 
 // Choose a normal filter level by scoring the original and reconstructed
 // samples along a bounded set of VP8 block edges.

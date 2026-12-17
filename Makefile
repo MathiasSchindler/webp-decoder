@@ -300,6 +300,7 @@ $(ENC_M08_TOKENTEST_BIN): $(ENC_M08_TOKENTEST_SRC) \
 
 ENC_M09_DCENC_SRC := \
 	tools/enc_m09_dcenc.c \
+	src/vp8/vp8_yuv_rgb.c src/arch/x86_64/vp8_yuv_rgb_x86.c \
 	$(VP8_ENCODER_SHARED_SRC) \
 	src/encoder/enc_png.c \
 	src/encoder/enc_rgb_to_yuv.c \
@@ -327,6 +328,7 @@ $(ENC_M09_DCENC_BIN): $(ENC_M09_DCENC_SRC) \
 
 ENC_M09_MODEENC_SRC := \
 	tools/enc_m09_modeenc.c \
+	src/vp8/vp8_yuv_rgb.c src/arch/x86_64/vp8_yuv_rgb_x86.c \
 	$(VP8_ENCODER_SHARED_SRC) \
 	src/encoder/enc_png.c \
 	src/encoder/enc_rgb_to_yuv.c \
@@ -354,6 +356,7 @@ $(ENC_M09_MODEENC_BIN): $(ENC_M09_MODEENC_SRC) \
 
 ENC_M09_BPREDENC_SRC := \
 	tools/enc_m09_bpredenc.c \
+	src/vp8/vp8_yuv_rgb.c src/arch/x86_64/vp8_yuv_rgb_x86.c \
 	$(VP8_ENCODER_SHARED_SRC) \
 	src/encoder/enc_png.c \
 	src/encoder/enc_rgb_to_yuv.c \

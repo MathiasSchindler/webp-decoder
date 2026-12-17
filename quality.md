@@ -193,6 +193,7 @@ python scripts/benchmark_encoder.py --encoder build/encoder --decoder build/deco
   --split training --scene commons-120022105 --edges 1920 --q 6 --runs 1 \
   --variant 'balanced=--photo-trial directional-balanced' \
   --variant 'edges=--photo-trial directional-edges' \
+  --variant 'peak=--photo-trial directional-peak' \
   --butteraugli "$BA" --hotspots --timeout 60 --out-dir build/r34-peak
 ```
 
@@ -202,6 +203,51 @@ map at that location, and `peak_mb_delta` averages candidate minus default
 over the containing 16x16 block clipped to the image. A positive delta
 means worse. These are not matched-size comparisons. Join to `--photo-trial
 features` by rounding each coordinate down to a multiple of 16.
+
+For the localized RDO comparison pool the two R34 grids before computing
+frontiers. Use `decoder -dump_mb output.webp 3797` for the 1920 q6 case.
+The independent screen used the Commons Lanczos recipe at 896 and
+q2/6/15/25/40/50/75/90. The five switched Wikimedia Commons originals
+are listed below with SHA-256 prefixes (not part of routine downloads):
+
+| File | SHA-256 prefix |
+| --- | --- |
+| `NASA-Apollo8-Dec24-Earthrise.jpg` | `24fd2a4f833534ca` |
+| `PIA17172_Saturn_eclipse_mosaic_bright_crop.jpg` | `85a3dad73b328cdc` |
+| `Saturn_during_Equinox.jpg` | `94610a6e483d8b6a` |
+| `Saturn_from_Cassini_Orbiter_(2004-10-06).jpg` | `c6fd511d5f7235ff` |
+| `Saturn_in_natural_colors_(captured_by_the_Hubble_Space_Telescope).jpg` | `0478f76c0364399a` |
+
+For boundary testing use the same pooled R34 grids with `directional-edges`,
+`directional-pair`, `directional-rgb` and `directional-boundary` as separate
+`--photo-trial` variants. For the additional terrestrial screen use the
+Commons auto-orient, sRGB, Lanczos fit within 896x896 (no enlargement),
+stripped 8-bit PNG24 recipe; q2/6/15/25/40/50/75/90. These Wikimedia
+Commons originals were measured locally, not added to routine downloads.
+SHA-256 prefixes refer to the original JPEGs. Only switched inputs enter
+the quality medians.
+
+| File | SHA-256 prefix | Switched |
+| --- | --- | --- |
+| `Alamsyah_Rauf.jpg` | `4713fecc449550ba` | yes |
+| `Alleyway.jpg` | `a5e8ef2a1bfbf2e1` | yes |
+| `A_swarm_of_crane_flies.jpg` | `8375dc0950bc6d85` | yes |
+| `Downpour_in_New_York.jpg` | `37fb991baf3a373a` | yes |
+| `Flower1167.jpg` | `db8da8645dc0bde5` | yes |
+| `Kopretina.jpg` | `f8919f3e9cce2c3f` | yes |
+| `LotusPondFlower.JPG` | `3b93cb82cf70a2eb` | yes |
+| `Lydie_pace-_Portrait.jpg` | `10a48d6de6beee36` | yes |
+| `New_York_City_at_night-0.jpg` | `b74a552f78fdb087` | yes |
+| `Street_lamps_in_a_foggy_night,_Alameda_Dom_Afonso_Henriques,_Lisbon,_Portugal_julesvernex2.jpg` | `93295a43e6bef57a` | yes |
+| `American_Dog_Tick_(Dermacentor_variabilis)_(14447132844).jpg` | `c4d4ba014dced819` | no |
+| `A_punto_de_abrirse_(6431797427).jpg` | `baf871b311197b40` | no |
+| `Bjorn_(2101258445).jpg` | `0d3ab8190629d465` | no |
+| `Cat-elvis-1.jpg` | `2b2e38106b147083` | no |
+| `Garlic_Chive_Blossoms.JPG` | `70dadb085ac47ef9` | no |
+| `Kitten3.jpg` | `aa0ee92fb6da93c4` | no |
+| `Low-key_photography_-_portrait_of_a_young_man.jpg` | `deb78a8242b4b6b1` | no |
+| `Mainecoon_Ray.jpg` | `3d789ba3479b298b` | no |
+| `Pastis_(2845425429).jpg` | `73960632e5d00b5b` | no |
 
 ```sh
 python scripts/fit_photo_policy.py --encoder build/encoder \

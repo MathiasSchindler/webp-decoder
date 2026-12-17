@@ -64,6 +64,11 @@ typedef struct {
 	int frequency, local_lambda, duplicate, ordered, expansion, edit;
 	int spectral_quant, bound_i16;
 	int uv_discount, close_lookahead, tail_edit;
+	int luma_peak;
+	int edge_pair;
+	const uint8_t* score_rgb;
+	unsigned rgb_channels;
+	unsigned score_filter_level;
 	unsigned filter_policy;
 	const EncYuv420Image* chroma_target;
 	EncProfile* profile;
