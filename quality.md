@@ -184,6 +184,25 @@ q1/2/5/9/15/20/25/35/40/50/75/90 at 896 (all q1..25 plus 35/40/50/75/90
 for 67308662), q1/2/25/50/75/90 at 1920. Report individual equal-q
 losses separately from overlapping frontier averages.
 
+For spatial R34 diagnostics add `--hotspots` with a Butteraugli CLI supporting
+`--rawdistmap` (little-endian grayscale PFM). Keep `--refine-radius 0` so
+every variant has a same-q default. For example:
+
+```sh
+python scripts/benchmark_encoder.py --encoder build/encoder --decoder build/decoder \
+  --split training --scene commons-120022105 --edges 1920 --q 6 --runs 1 \
+  --variant 'balanced=--photo-trial directional-balanced' \
+  --variant 'edges=--photo-trial directional-edges' \
+  --butteraugli "$BA" --hotspots --timeout 60 --out-dir build/r34-peak
+```
+
+In `samples.csv`, `peak_x,peak_y` locate each encode's own worst pixel
+(zero-based from the top left), `baseline_at_peak` samples the default
+map at that location, and `peak_mb_delta` averages candidate minus default
+over the containing 16x16 block clipped to the image. A positive delta
+means worse. These are not matched-size comparisons. Join to `--photo-trial
+features` by rounding each coordinate down to a multiple of 16.
+
 ```sh
 python scripts/fit_photo_policy.py --encoder build/encoder \
   --policies adaptive-band close-pair build/r39-training build/r39-validation

@@ -156,9 +156,10 @@ def check_photo_search(small, photo, encoder, decoder, scratch):
     require(encode(photo, "--photo-trial", "fitted-pair") in
             (encode(photo, "--photo-trial", "adaptive-band"), encode(photo, "--photo-trial", "close-pair")),
             "fitted policy did not reproduce either branch")
-    require(encode(photo, "--photo-trial", "directional-balanced") == default,
-            "directional tuning leaked into ordinary photo search")
-    for trial in ("directional", "directional-balanced", "confident", "smooth-map"):
+    for trial in ("directional-balanced", "directional-edges"):
+        require(encode(photo, "--photo-trial", trial) == default,
+                f"{trial} leaked into ordinary photo search")
+    for trial in ("directional", "directional-balanced", "directional-edges", "confident", "smooth-map"):
         require(encode(small, "--photo-trial", trial) == encode(small),
                 f"{trial} changed small-image fallback")
     levels = []

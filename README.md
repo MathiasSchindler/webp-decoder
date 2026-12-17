@@ -141,8 +141,9 @@ the fixed level. Explicit filter choices override the preset. See the
 [measurements and exceptions](encoder.md#perceptual-photo-preset).
 
 For a dark photograph with a distinct subject against a flat background,
-try `--photo-trial directional`. It can select the faster photo search
-without forcing it on star fields. This is experimental, particularly at
+try `--photo-trial directional-edges`. It can select the faster photo search
+and protect bright or colorful edges without forcing it on star fields.
+This can increase file size at the same quality and is experimental, particularly at
 very low quality. See [photo trials](encoder.md#r27-r40-photographic-trials)
 and the [offline maximum-effort search](quality.md#r27-r40-reproduction).
 

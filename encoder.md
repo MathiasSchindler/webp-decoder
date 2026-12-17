@@ -150,6 +150,43 @@ peak working set ratios: directional-balanced on the eight switched photos
 1.070/1.066/1.021 (five repeats). Unflagged across both sets:
 1.020/1.012/1.000; no speedup claimed for unchanged paths.
 
+**R34 spatial follow-up (`directional-edges`, opt-in).** On the balanced
+grid above, 14 equal-q BA regressions exceeded +.35. Three had *lower*
+mean distance in the peak macroblock despite the higher peak. On 67308662
+at q8 the peak moved from (248,584) to (336,449), at a block boundary.
+The new trial uses the balanced routing and lambda but assigns finer
+quantization to blocks with chroma detail >=8 or both gradient >=4 and
+mean luma >=64. For strength s = floor(base qindex / 12), use -s there
+and +floor(s/3) elsewhere, subject to existing strength bounds. No new
+bitstream syntax or runtime metric dependency.
+
+Windows ARM64 -O3 `d346dd557871`, eight originals, 14 distinct sizes.
+All 150 default outputs matched archived hashes. Excluding q1 bypasses,
+136 equal-q comparisons gave:
+
+| Trial | BA >+.35 | BA >+.05 | Median bytes vs default |
+| --- | ---: | ---: | ---: |
+| Balanced | 14 | 24 | -4.3% |
+| Edge -8, background 0 | 1 | 3 | +11.5% |
+| Tapered, strength capped at 4 | 3 | 9 | +1.0% |
+| Selective `directional-edges` | 1 | 5 | +2.6% |
+
+The selective trial improved all three matched-byte curve metrics on all
+14 pairs. Median S2 / BA / PSNR dB / bytes at matched S2: 896
++3.237 / -.741 / +.891 / -9.79%; 1920 +2.657 / -1.089 / +.928 / -9.04%.
+Equal-q growth reached 18%. Three rotated warm repeats at 896 q25/75 vs
+the previous default: median wall / cycles / peak working set ratios
+.827/.808/1.001 on eight switched scenes, 1.004/1.004/1.001 on eleven
+unchanged controls. Commons smoke and dwebp parity passed.
+
+Additional grid on the **same** originals, omitting points already used:
+896 q0/3/6/8/12/17/23/30/45/55/65/80/85/95/99/100 and 1920
+q0/6/17/35/65/85/95/100. All 14 q0 controls matched. Of 156 remaining
+pairs three lost >.05 BA. On 120022105 at 1920 q6, BA rose from 8.555
+to 10.799 (balanced 7.917), despite a lower global 3-norm and 3.9% more
+bytes. The peak at (861,778) is already in a protected block. Do not
+promote based on curve averages alone. See [spatial reproduction](quality.md#r27-r40-reproduction).
+
 **R39 `fitted-pair`.** Fit R30 vs R38 at 896 (28 training, six validation).
 Choose close-pair for integer mean block activity <=39, adaptive-band
 otherwise. All 136 C outputs matched the selected hashes. Validation mean

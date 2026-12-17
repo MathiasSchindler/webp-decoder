@@ -79,6 +79,8 @@ static uint8_t probability(size_t zeros, size_t total) {
 	return (uint8_t)(prob == 0 ? 1 : prob > 255 ? 255 : prob);
 }
 
+enum { LUMA, DETAIL, DARK_EDGES };
+
 static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail, int strength, int classes, int smooth,
                               EncVp8Segmentation* out) {
 	if (!out) {
@@ -107,13 +109,17 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 	for (uint32_t r = 0; r < rows; r++) {
 		for (uint32_t c = 0; c < cols; c++) {
 			uint16_t v;
-			if (classes > 2) {
+			if (detail == DARK_EDGES) {
+				// In low-key photos, preserve foreground contours rather than flat backgrounds.
+				const EncPhotoFeatures f = enc_photo_features(yuv, c * 16u, r * 16u);
+				v = f.chroma < 8 && (f.gradient < 4 || f.mean < 64);
+			} else if (classes > 2) {
 				const EncPhotoFeatures f = enc_photo_features(yuv, c * 16u, r * 16u);
 				v = (uint16_t)(f.activity * 256u / (256u + f.chroma + f.direction));
 			} else {
 				v = enc_vp8_luma_activity(yuv, c * 16u, r * 16u);
 			}
-			if (detail && classes == 2) {
+			if (detail == DETAIL && classes == 2) {
 				// Do not give coarse quantizers to sharp chroma edges with little luma contrast.
 				v = (uint16_t)(v * 256u / (256u + chroma_detail(yuv, c * 8u, r * 8u)));
 			}
@@ -148,7 +154,8 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 	unsigned used = 0;
 	for (int k = 0; k < classes; k++) {
 		if (!groups[k]) continue;
-		const int delta = (2 * k - classes + 1) * strength / (classes - 1);
+		const int delta = detail == DARK_EDGES ? (k ? strength / 3 : -strength) :
+		    (2 * k - classes + 1) * strength / (classes - 1);
 		if (!used || dq[used - 1] != delta) dq[used++] = (int8_t)delta;
 		remap[k] = (uint8_t)(used - 1);
 		hist[used - 1] += groups[k];
@@ -171,14 +178,18 @@ static int build_segmentation(const EncYuv420Image* yuv, int qindex, int detail,
 }
 
 int enc_vp8_segmentation_from_luma(const EncYuv420Image* yuv, int qindex, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 0, 4, 2, 0, out);
+	return build_segmentation(yuv, qindex, LUMA, 4, 2, 0, out);
 }
 
 int enc_vp8_segmentation_from_detail(const EncYuv420Image* yuv, int qindex, int strength, EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 1, strength, 2, 0, out);
+	return build_segmentation(yuv, qindex, DETAIL, strength, 2, 0, out);
+}
+
+int enc_vp8_segmentation_dark_edges(const EncYuv420Image* yuv, int qindex, int strength, EncVp8Segmentation* out) {
+	return build_segmentation(yuv, qindex, DARK_EDGES, strength, 2, 0, out);
 }
 
 int enc_vp8_segmentation_classes(const EncYuv420Image* yuv, int qindex, int strength, int classes, int smooth,
                                  EncVp8Segmentation* out) {
-	return build_segmentation(yuv, qindex, 1, strength, classes, smooth, out);
+	return build_segmentation(yuv, qindex, DETAIL, strength, classes, smooth, out);
 }

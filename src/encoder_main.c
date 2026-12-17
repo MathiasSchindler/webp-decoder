@@ -619,6 +619,7 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(trial, "allocation")) tuning.local_lambda = 2;
 		else if (!strcmp(trial, "directional")) directional = 1;
 		else if (!strcmp(trial, "directional-balanced")) directional = quality >= 2 ? 2 : 0;
+		else if (!strcmp(trial, "directional-edges")) directional = quality >= 2 ? 3 : 0;
 		else if (!strcmp(trial, "smooth-map")) smooth = 1;
 		else if (!strcmp(trial, "uv-discount")) tuning.uv_discount = 1;
 		else if (!strcmp(trial, "tail")) tuning.tail_edit = 1;
@@ -717,6 +718,7 @@ int main(int argc, char** argv) {
 	start = enc_profile_start(enable_profile);
 	EncVp8Segmentation segments = {0};
 	int strength = 4;
+	int dark_edges = 0;
 	if (dump) photo_detail(&yuv, PHOTO_DUMP);
 	if (fitted_pair) {
 		if (photo_detail(&yuv, PHOTO_PAIR)) {
@@ -732,9 +734,10 @@ int main(int argc, char** argv) {
 	    (force || (quality > 0 && use_photo_search(&yuv) && !(guard && photo_detail(&yuv, PHOTO_DARK))));
 	if (directional && !photo && quality > 0 && (uint64_t)yuv.width * yuv.height >= 512u * 512u) {
 		photo = photo_detail(&yuv, PHOTO_DIRECTIONAL);
-		if (photo && directional == 2) {
+		if (photo && directional >= 2) {
+			dark_edges = directional == 3;
 			photo_lambda = 6;
-			strength = 2;
+			strength = dark_edges ? base_q / 12 : 2;
 		}
 	}
 	if (!photo && (tuning.filter_policy & ENC_FILTER_DETAIL_TIE)) tuning.filter_policy = 0;
@@ -748,7 +751,9 @@ int main(int argc, char** argv) {
 		// A fixed +/-4 shifts flat regions close to lossless at high quality.
 		if (base_q < 20 && base_q / 4 - 1 < strength) strength = base_q < 8 ? 0 : base_q / 4 - 1;
 	}
-	if (enable_segmentation && (enable_segmentation >= 2
+	if (enable_segmentation && (dark_edges
+	        ? enc_vp8_segmentation_dark_edges(&yuv, base_q, strength, &segments)
+	        : enable_segmentation >= 2
 	        ? enc_vp8_segmentation_classes(&yuv, base_q, strength, enable_segmentation, smooth, &segments)
 	        : enc_vp8_segmentation_from_luma(&yuv, base_q, &segments)) != 0) {
 		write_path_error(in_path, "segmentation failed");

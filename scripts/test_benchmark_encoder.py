@@ -1,10 +1,34 @@
+from pathlib import Path
+import struct
+import tempfile
 import unittest
 
-from benchmark_encoder import Variant, report_budgets, report_curves, refinement_qualities, score
+from benchmark_encoder import Variant, distance_map, hotspot, report_budgets, report_curves, refinement_qualities, score
 from train_encoder_shortlist import decisions, summarize
 
 
 class BenchmarkReportTests(unittest.TestCase):
+    def test_distance_map_rejects_mismatched_or_invalid_pixels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "map.pfm"
+            header = b"Pf\n2 1\n-1.0\n"
+            path.write_bytes(header + struct.pack("<ff", 0.5, 2.0))
+            self.assertEqual(list(distance_map(path, 2, 1)), [0.5, 2.0])
+            with self.assertRaises(RuntimeError):
+                distance_map(path, 1, 2)
+            for payload in (b"", struct.pack("<ff", 0, float("nan"))):
+                path.write_bytes(header + payload)
+                with self.assertRaises(RuntimeError):
+                    distance_map(path, 2, 1)
+
+    def test_hotspot_uses_source_coordinates_and_clips_partial_block(self):
+        base = [1.0] * (17 * 18)
+        trial = base.copy()
+        trial[16] = 5.0
+        trial[33] = 3.0
+        self.assertEqual(hotspot(trial, base, 17, 18),
+                         {"peak_x": 16, "peak_y": 17, "baseline_at_peak": 1.0, "peak_mb_delta": 3.0})
+
     def test_strict_budget_and_non_monotonic_quality(self):
         image = {"width": 40, "height": 20}
         variants = [Variant("ours", "", ()), Variant("tuned", "", ())]
@@ -36,7 +60,7 @@ class BenchmarkReportTests(unittest.TestCase):
                          [1, 39, 41, 69, 71])
 
     def test_curves_report_common_intervals_and_no_overlap(self):
-        rows = [{"variant": tag, "bytes": rate, "butteraugli": score} for tag, rate, score in
+        rows = [{"variant": tag, "bytes": rate, "butteraugli": score, "encode_median_ns": 100} for tag, rate, score in
                 [("ours", 100, 5), ("ours", 200, 3), ("ours", 400, 1),
                  ("half", 50, 5), ("half", 100, 3), ("half", 200, 1),
                  ("outside", 10, 10), ("outside", 20, 9)]]

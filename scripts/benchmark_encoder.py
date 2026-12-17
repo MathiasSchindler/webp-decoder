@@ -2,6 +2,7 @@
 """Compare valid lossy WebP encodes at fixed byte budgets on the Commons corpus."""
 
 import argparse
+from array import array
 import csv
 from dataclasses import dataclass
 import io
@@ -205,6 +206,29 @@ def report_budgets(samples, image, variants, budgets, metric):
             yield row
 
 
+def distance_map(path, width, height):
+    header = f"Pf\n{width} {height}\n-1.0\n".encode()
+    data = path.read_bytes()
+    require(data.startswith(header) and len(data) == len(header) + 4 * width * height,
+            f"{path}: expected a little-endian grayscale Butteraugli PFM at {width}x{height}")
+    values = array("f", data[len(header):])
+    if sys.byteorder != "little":
+        values.byteswap()
+    require(all(0 <= v < math.inf for v in values), f"{path}: invalid distance")
+    return values
+
+
+def hotspot(values, baseline, width, height):
+    peak = values.index(max(values))
+    row, x = divmod(peak, width)
+    y = height - 1 - row  # PFM stores the bottom scanline first.
+    left, top = x & ~15, y & ~15
+    block = [(height - 1 - j) * width + i for j in range(top, min(top + 16, height))
+             for i in range(left, min(left + 16, width))]
+    return {"peak_x": x, "peak_y": y, "baseline_at_peak": baseline[peak],
+            "peak_mb_delta": statistics.mean(values[k] - baseline[k] for k in block)}
+
+
 def measure_image(path, image, variants, tools, args, scratch, metric):
     reference = scratch / "reference.ppm"
     decoded = scratch / "decoded.ppm"
@@ -247,7 +271,17 @@ def measure_image(path, image, variants, tools, args, scratch, metric):
                 write_png_rgb(decoded_png, width, height, rgb[len(header):])
                 for metric in ("butteraugli", "ssimulacra2"):
                     if metric in tools:
-                        measured[metric] = score(run([tools[metric], path, decoded_png], args.timeout).stdout, metric)
+                        command = [tools[metric], path, decoded_png]
+                        if metric == "butteraugli" and args.hotspots:
+                            pfm = scratch / "distance.pfm"
+                            pfm.unlink(missing_ok=True)
+                            command.extend(["--rawdistmap", pfm])
+                        measured[metric] = score(run(command, args.timeout).stdout, metric)
+                        if metric == "butteraugli" and args.hotspots:
+                            values = distance_map(pfm, width, height)
+                            if v.name == "ours":
+                                baseline = values
+                            measured.update(hotspot(values, baseline, width, height))
             profile = []
             if args.profile and not v.reference:
                 result = run(v.command(q, path, output, profile=True), args.timeout)
@@ -299,6 +333,8 @@ def save_winners(path, selected, samples, variants, scratch, timeout):
 
 
 def benchmark(args):
+    require(not args.hotspots or (args.butteraugli and not args.refine_radius),
+            "--hotspots needs --butteraugli and a shared grid (--refine-radius 0)")
     require(not args.out_dir.exists(), "use a new --out-dir to avoid overwriting a run")
     require(len(set(args.q)) == len(args.q) and all(0 <= q <= 100 for q in args.q),
             "quality values must be distinct integers from 0 to 100")
@@ -368,7 +404,7 @@ def benchmark(args):
         "tools": {name: {"path": path, "sha256": sha256_file(Path(path))} for name, path in tools.items()},
         "variants": [vars(v) for v in variants], "qualities": args.q, "budgets_bpp": args.bpp,
         "edges": args.edges, "runs": args.runs, "timeout_seconds": args.timeout,
-        "metrics": metrics, "rank_metric": metric, "profile": args.profile,
+        "metrics": metrics, "rank_metric": metric, "profile": args.profile, "hotspots": args.hotspots,
         "refine_radius": args.refine_radius, "keep_winners": args.keep_winners,
     }
     (args.out_dir / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
@@ -388,6 +424,7 @@ def main():
     for name in ("magick", "cwebp", "dwebp"):
         parser.add_argument(f"--{name}", default=name)
     parser.add_argument("--butteraugli", help="path to a PNG-pair Butteraugli CLI (lower is better)")
+    parser.add_argument("--hotspots", action="store_true", help="compare Butteraugli peak blocks to ours at equal q")
     parser.add_argument("--ssimulacra2", help="path to a PNG-pair SSIMULACRA2 CLI (higher is better)")
     parser.add_argument("--rank", choices=("psnr_rgb_db", "butteraugli", "ssimulacra2"))
     parser.add_argument("--sharp-reference", action="store_true", help="also measure cwebp -sharp_yuv")
