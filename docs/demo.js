@@ -12,12 +12,14 @@ function reset() {
   get("download").removeAttribute("href");
   get("download").setAttribute("aria-disabled", "true");
   get("result").hidden = get("comparison").hidden = true;
+  get("change").hidden = true;
   get("size").textContent = get("time").textContent = "—";
   return generation;
 }
 
 function schedule(delay = 0) {
   get("value").value = get("quality").value;
+  get("quality").style.setProperty("--quality", `${get("quality").value}%`);
   if (!file) return;
   const job = reset();
   get("status").textContent = "Encoding…";
@@ -46,7 +48,11 @@ function schedule(delay = 0) {
         get("size").textContent = size(data.blob.size);
         get("time").textContent = `${Math.round(data.elapsed)} ms`;
         const change = (data.blob.size / file.size - 1) * 100;
-        get("status").textContent = `${Math.abs(change).toFixed(1)}% ${change > 0 ? "larger" : "smaller"} than source`;
+        const badge = get("change");
+        badge.textContent = `${change > 0 ? "+" : ""}${change.toFixed(1)}%`;
+        badge.classList.toggle("larger", change > 0);
+        badge.hidden = false;
+        get("status").textContent = "Drag the divider to compare";
         get("download").href = url;
         get("download").download = file.name.replace(/\.[^.]+$/, "") + "-encoded.webp";
         get("download").removeAttribute("aria-disabled");
@@ -68,7 +74,7 @@ async function load(next) {
   get("name").textContent = get("dimensions").textContent = "";
   get("original").textContent = "—";
   get("zoom").disabled = true;
-  get("zoom").textContent = "Actual size";
+  get("zoom").querySelector("span").textContent = "Actual size";
   get("stage").style.width = "";
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   let image;
@@ -115,11 +121,22 @@ document.ondrop = event => {
   event.preventDefault();
   if (event.dataTransfer.files.length) load(event.dataTransfer.files[0]);
 };
-get("split").oninput = event => get("stage").style.setProperty("--split", `${event.target.value}%`);
+get("split").oninput = event => {
+  const split = event.target.valueAsNumber;
+  get("stage").style.setProperty("--split", `${split}%`);
+  const labels = get("comparison").querySelectorAll("span");
+  labels[0].hidden = split < 20;
+  labels[1].hidden = split > 80;
+};
 get("zoom").onclick = () => {
   const actual = !get("stage").style.width;
   get("stage").style.width = actual ? `${canvas.width}px` : "";
-  get("zoom").textContent = actual ? "Fit image" : "Actual size";
+  get("zoom").querySelector("span").textContent = actual ? "Fit image" : "Actual size";
+};
+get("reset").onclick = () => {
+  get("quality").value = get("quality").defaultValue;
+  get("preset").selectedIndex = get("filter").selectedIndex = 0;
+  schedule();
 };
 for (const id of ["quality", "preset", "filter"]) get(id).oninput = () => schedule(180);
 load();

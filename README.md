@@ -8,7 +8,9 @@ to WebP.
 
 The [static demo](docs/index.html) runs the C encoder locally in a Web Worker.
 Open a JPEG, PNG or WebP, choose Default, Perceptual photo or Fast, and adjust
-quality and deblocking. Drag the divider to compare, then download the WebP.
+quality and deblocking. Drag the divider to compare, inspect the file size
+change and download the WebP. Reset restores the default settings without
+replacing your image.
 Images are not uploaded. The browser decodes the input and displays the output;
 the encoder receives canvas RGBA pixels with transparency flattened onto white.
 The demo limits input to 12 megapixels and 16,383 pixels per side.

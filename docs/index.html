@@ -3,26 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WebP Lab · Standalone WebP encoder</title>
+  <title>WebP Lab · WebP encoder</title>
+  <meta name="description" content="Convert JPEG, PNG and WebP images to WebP locally. Adjust quality, compare the results and download the encoded file.">
   <link rel="stylesheet" href="style.css">
   <script defer src="demo.js"></script>
 </head>
 <body>
   <header>
-    <strong><span class="mark" aria-hidden="true">◩</span> WebP Lab</strong>
-    <a href="https://github.com/MathiasSchindler/webp-decoder">Source on GitHub ↗</a>
+    <div class="wrap row">
+      <strong class="brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 21 16 13 31 21 16 29Z"/><path fill="#ff612c" d="M1 12 16 4 31 12 16 20Z"/></svg>
+        WebP Lab
+      </strong>
+      <a href="https://github.com/MathiasSchindler/webp-decoder">View on GitHub
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>
+      </a>
+    </div>
   </header>
-  <main>
-    <h1>WebP encoder</h1>
-    <p>Drop a photo or try the sample. Our C encoder runs locally in WebAssembly. Nothing is uploaded.</p>
+  <main class="wrap">
+    <div class="intro row">
+      <div>
+        <h1>WebP encoder</h1>
+        <p>Drop an image anywhere or experiment with the sample below.</p>
+      </div>
+      <button id="open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>
+        Open image
+      </button>
+      <input hidden type="file" id="file" accept="image/png,image/jpeg,image/webp">
+    </div>
     <noscript>This demo needs JavaScript and WebAssembly.</noscript>
     <div class="workspace">
-      <section aria-label="Image comparison">
-        <div class="bar">
-          <span id="name"></span>
-          <button id="zoom" disabled>Actual size</button>
-          <button id="open">Open image</button>
-          <input hidden type="file" id="file" accept="image/png,image/jpeg,image/webp">
+      <section class="preview" aria-label="Image comparison">
+        <div class="bar row">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>
+          <span id="name"></span><span id="dimensions"></span>
+          <button id="zoom" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
+            <span>Actual size</span>
+          </button>
         </div>
         <div class="viewport">
           <div id="stage">
@@ -30,41 +49,50 @@
             <img id="result" hidden alt="Encoded WebP">
             <div id="comparison" hidden>
               <span>Original</span><span>WebP</span>
-              <div id="divider"></div>
+              <div id="divider">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 8-4 4 4 4m6-8 4 4-4 4"/></svg>
+              </div>
               <input id="split" type="range" aria-label="Original image share" value="50">
             </div>
           </div>
         </div>
-        <div class="bar info">
-          <span id="dimensions"></span>
-          <span>Drag the divider to compare</span>
-        </div>
+        <dl>
+          <div><dt>Original size</dt><dd id="original">—</dd></div>
+          <div><dt>WebP size</dt><dd><span id="size">—</span> <span id="change" hidden></span></dd></div>
+          <div><dt>Encode time</dt><dd id="time">—</dd></div>
+        </dl>
       </section>
-      <section aria-label="Encoder settings">
+      <section class="settings" aria-label="Encoder settings">
+        <div class="row">
+          <h2>Settings</h2>
+          <button id="reset">Reset</button>
+        </div>
+        <label for="quality" class="row">Quality <output id="value" for="quality">75</output></label>
+        <input id="quality" type="range" min="0" max="100" value="75">
+        <div class="row scale"><span>Smaller file</span><span>Higher quality</span></div>
         <label for="preset">Preset</label>
         <select id="preset">
           <option value="0">Default</option>
           <option value="1">Perceptual photo · experimental</option>
           <option value="2">Fast · B_PRED</option>
         </select>
-        <label for="quality">Quality <output id="value" for="quality">75</output></label>
-        <input id="quality" type="range" min="0" max="100" value="75">
         <label for="filter">Deblocking</label>
         <select id="filter">
           <option value="0">Use preset</option>
           <option value="1">Fixed by quality</option>
           <option value="2">Off</option>
         </select>
-        <dl>
-          <div><dt>Source file</dt><dd id="original">—</dd></div>
-          <div><dt>WebP</dt><dd id="size">—</dd></div>
-          <div><dt>Encode time</dt><dd id="time">—</dd></div>
-        </dl>
-        <a id="download" aria-disabled="true">Download WebP ↓</a>
+        <a id="download" aria-disabled="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          Download WebP
+        </a>
         <div role="status" id="status"></div>
       </section>
     </div>
-    <p>JPEG, PNG or WebP stills up to 12 megapixels and 16,383 pixels per side. Transparency is flattened onto white. Metadata is removed.</p>
+    <div class="notes">
+      <p><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg><strong>Private by design.</strong> Encoding runs in your browser with WebAssembly. Nothing is uploaded.</p>
+      <p>JPEG, PNG or WebP stills · Up to 12 MP and 16,383 px per side. Transparency becomes white. Metadata is removed.</p>
+    </div>
     <footer>Sample: <a href="https://commons.wikimedia.org/wiki/File:NGC2207%2BIC2163.jpg">NGC 2207 &amp; IC 2163</a> · NASA/ESA and The Hubble Heritage Team (STScI) · Public domain</footer>
   </main>
 </body>
